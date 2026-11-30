@@ -44,10 +44,10 @@ watch(() => props.link, render)
 
 <template>
   <div
-    class="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm"
+    class="fixed inset-0 z-50 flex items-center justify-center bg-[#2b2a24]/45 p-4 backdrop-blur-sm"
     @click.self="emit('close')"
   >
-    <div class="w-full max-w-sm rounded-2xl border border-line bg-surface p-5 text-center card-shadow">
+    <div class="glass-panel-strong w-full max-w-sm rounded-[1.375rem] p-5 text-center">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">{{ title }}</h2>
         <button type="button" class="btn btn-ghost px-2 py-1" @click="emit('close')">✕</button>

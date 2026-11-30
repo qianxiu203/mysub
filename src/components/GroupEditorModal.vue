@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client.js'
+import { EXTERNAL_BACKEND_PRESETS, EXTERNAL_RULE_PRESETS } from '../constants/presets.js'
 
 const props = defineProps({
   group: { type: Object, default: null },
@@ -15,6 +16,8 @@ const enabled = ref(true)
 const converterMode = ref('builtin')
 const externalBackend = ref('')
 const externalConfig = ref('')
+const backendPreset = ref('')
+const rulePreset = ref('')
 const cacheTtl = ref(1800)
 const selected = ref([])
 const advancedOpen = ref(false)
@@ -70,6 +73,25 @@ watch(
 function isSelected(itemType, itemId) {
   return selected.value.some((item) => item.item_type === itemType && item.item_id === itemId)
 }
+
+// 快捷预设仅负责一键填值，输入框内容始终可以手动修改。
+function applyBackendPreset() {
+  if (backendPreset.value) externalBackend.value = backendPreset.value
+}
+
+function applyRulePreset() {
+  if (rulePreset.value) externalConfig.value = rulePreset.value
+}
+
+watch(externalBackend, (value) => {
+  const match = EXTERNAL_BACKEND_PRESETS.find((item) => item.value === String(value || '').trim())
+  backendPreset.value = match ? match.value : ''
+})
+
+watch(externalConfig, (value) => {
+  const match = EXTERNAL_RULE_PRESETS.find((item) => item.value === String(value || '').trim())
+  rulePreset.value = match ? match.value : ''
+})
 
 function addItem(itemType, resource) {
   if (isSelected(itemType, resource.id)) return
@@ -146,9 +168,9 @@ async function save() {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 backdrop-blur-sm sm:items-center sm:p-6" @click.self="emit('close')">
+  <div class="fixed inset-0 z-50 flex items-end justify-center bg-[#2b2a24]/45 p-0 backdrop-blur-sm sm:items-center sm:p-6" @click.self="emit('close')">
     <div
-      class="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface sm:rounded-2xl card-shadow"
+      class="glass-panel-strong flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-[1.375rem] sm:rounded-[1.375rem]"
     >
       <header class="flex items-center justify-between border-b border-line px-5 py-4">
         <h2 class="text-sm font-semibold">{{ isEdit ? '编辑订阅组' : '新建订阅组' }}</h2>
@@ -203,12 +225,21 @@ async function save() {
 
               <label class="block">
                 <span class="mb-1.5 block text-xs font-medium text-muted">第三方后端地址</span>
+                <select v-model="backendPreset" class="field mb-2" data-test="backend-preset" @change="applyBackendPreset">
+                  <option value="">自定义地址</option>
+                  <option v-for="item in EXTERNAL_BACKEND_PRESETS" :key="item.value" :value="item.value">
+                    {{ item.label }}
+                  </option>
+                </select>
                 <div class="flex gap-2">
-                  <input v-model="externalBackend" class="field" placeholder="https://sub.example.com" />
+                  <input v-model="externalBackend" class="field" data-test="backend-input" placeholder="https://sub.example.com" />
                   <button type="button" class="btn btn-ghost" :disabled="checking" @click="checkBackend">
                     {{ checking ? '测活中…' : '测活' }}
                   </button>
                 </div>
+                <p class="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  后端地址支持带或不带尾部 /sub 与 ?，保存时会自动标准化。
+                </p>
                 <p v-if="checkResult" class="mt-1.5 text-xs" :class="checkResult.ok ? 'text-ok' : 'text-warn'">
                   {{ checkResult.message }}
                 </p>
@@ -216,7 +247,16 @@ async function save() {
 
               <label class="block">
                 <span class="mb-1.5 block text-xs font-medium text-muted">远程规则配置 URL</span>
-                <input v-model="externalConfig" class="field" placeholder="https://example.com/remoteconfig" />
+                <select v-model="rulePreset" class="field mb-2" data-test="rule-preset" @change="applyRulePreset">
+                  <option value="">自定义规则地址</option>
+                  <option v-for="item in EXTERNAL_RULE_PRESETS" :key="item.value" :value="item.value">
+                    {{ item.label }}
+                  </option>
+                </select>
+                <input v-model="externalConfig" class="field" data-test="rule-input" placeholder="https://example.com/remoteconfig" />
+                <p class="mt-1.5 text-[11px] leading-relaxed text-muted">
+                  .ini 规则需在订阅组「第三方转换」模式中使用。
+                </p>
               </label>
             </div>
           </details>

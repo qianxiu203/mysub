@@ -6,7 +6,7 @@ import {
   readSettings,
   writeSettings
 } from '../../lib/templates.js'
-import { fail, ok, readJson } from '../../lib/util.js'
+import { fail, normalizeExternalBackend, ok, readJson, toBool } from '../../lib/util.js'
 
 export async function onRequest(context) {
   const { request, env } = context
@@ -32,11 +32,17 @@ async function saveSettings({ request, env }) {
   if ('clash_template' in body) payload.clash_template = String(body.clash_template ?? '')
   if ('singbox_template' in body) payload.singbox_template = String(body.singbox_template ?? '')
   if ('default_external_backend' in body) {
-    const backend = String(body.default_external_backend ?? '').trim()
+    const backend = normalizeExternalBackend(body.default_external_backend)
     if (backend && !/^https?:\/\//i.test(backend)) {
       return fail('默认第三方后端地址必须以 http:// 或 https:// 开头', 400)
     }
     payload.default_external_backend = backend
+  }
+  if ('tg_enabled' in body) payload.tg_enabled = toBool(body.tg_enabled, false) ? '1' : '0'
+  if ('tg_bot_token' in body) payload.tg_bot_token = String(body.tg_bot_token ?? '').trim()
+  if ('tg_chat_id' in body) payload.tg_chat_id = String(body.tg_chat_id ?? '').trim()
+  if ('tg_notify_invalid' in body) {
+    payload.tg_notify_invalid = toBool(body.tg_notify_invalid, true) ? '1' : '0'
   }
 
   if (!Object.keys(payload).length) return fail('没有需要保存的配置项', 400)

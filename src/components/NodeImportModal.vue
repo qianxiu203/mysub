@@ -41,9 +41,9 @@ async function submit() {
 </script>
 
 <template>
-  <div class="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 backdrop-blur-sm sm:items-center sm:p-6" @click.self="emit('close')">
+  <div class="fixed inset-0 z-50 flex items-end justify-center bg-[#2b2a24]/45 p-0 backdrop-blur-sm sm:items-center sm:p-6" @click.self="emit('close')">
     <div
-      class="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-2xl border border-line bg-surface sm:rounded-2xl card-shadow"
+      class="glass-panel-strong flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-[1.375rem] sm:rounded-[1.375rem]"
     >
       <header class="flex items-center justify-between border-b border-line px-5 py-4">
         <h2 class="text-sm font-semibold">批量粘贴导入</h2>

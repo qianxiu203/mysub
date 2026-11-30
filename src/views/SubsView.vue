@@ -157,11 +157,11 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-primary" @click="openCreate">添加机场源</button>
     </header>
 
-    <div v-if="loading" class="rounded-2xl border border-line bg-surface px-5 py-10 text-center text-sm text-muted card-shadow">
+    <div v-if="loading" class="glass-panel rounded-[1.375rem] px-5 py-10 text-center text-sm text-muted">
       正在加载机场源…
     </div>
 
-    <div v-else-if="!subs.length" class="rounded-2xl border border-dashed border-line bg-surface px-5 py-16 text-center card-shadow">
+    <div v-else-if="!subs.length" class="glass-panel glass-panel-dashed rounded-[1.375rem] px-5 py-16 text-center">
       <p class="text-sm text-muted">还没有机场源</p>
       <button type="button" class="btn btn-primary mt-4" @click="openCreate">添加第一个机场源</button>
     </div>
@@ -170,7 +170,7 @@ onBeforeUnmount(() => {
       <article
         v-for="sub in subs"
         :key="sub.id"
-        class="flex flex-col rounded-2xl border border-line bg-surface p-5 transition duration-200 hover:-translate-y-0.5 hover:shadow-lg card-shadow"
+        class="glass-panel flex flex-col rounded-[1.375rem] p-5 transition duration-200 hover:-translate-y-0.5"
       >
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
@@ -222,10 +222,10 @@ onBeforeUnmount(() => {
 
     <div
       v-if="formOpen"
-      class="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      class="fixed inset-0 z-50 flex items-end justify-center bg-[#2b2a24]/45 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       @click.self="formOpen = false"
     >
-      <div class="w-full max-w-lg rounded-t-2xl border border-line bg-surface p-5 sm:rounded-2xl card-shadow">
+      <div class="glass-panel-strong w-full max-w-lg rounded-t-[1.375rem] p-5 sm:rounded-[1.375rem]">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold">{{ editing ? '编辑机场源' : '添加机场源' }}</h2>
           <button type="button" class="btn btn-ghost px-2 py-1" @click="formOpen = false">✕</button>

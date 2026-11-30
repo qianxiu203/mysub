@@ -95,11 +95,11 @@ onMounted(load)
       <button type="button" class="btn btn-primary" @click="openCreate">新建订阅组</button>
     </header>
 
-    <div v-if="loading" class="rounded-2xl border border-line bg-surface px-5 py-10 text-center text-sm text-muted card-shadow">
+    <div v-if="loading" class="glass-panel rounded-[1.375rem] px-5 py-10 text-center text-sm text-muted">
       正在加载订阅组…
     </div>
 
-    <div v-else-if="!groups.length" class="rounded-2xl border border-dashed border-line bg-surface px-5 py-16 text-center card-shadow">
+    <div v-else-if="!groups.length" class="glass-panel glass-panel-dashed rounded-[1.375rem] px-5 py-16 text-center">
       <p class="text-sm text-muted">还没有订阅组</p>
       <button type="button" class="btn btn-primary mt-4" @click="openCreate">新建第一个订阅组</button>
     </div>

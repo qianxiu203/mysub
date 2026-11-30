@@ -78,6 +78,11 @@ export const api = {
   getSettings: () => request('/api/admin/settings'),
   saveSettings: (body) =>
     request('/api/admin/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  tgTest: (payload) =>
+    request('/api/admin/settings/tg-test', {
+      method: 'POST',
+      body: JSON.stringify(payload || {})
+    }),
   checkConverter: (backendUrl) =>
     request('/api/admin/converter/check', {
       method: 'POST',

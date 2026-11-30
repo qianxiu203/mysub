@@ -15,10 +15,10 @@ const saving = ref(false)
 
 const protocolStyles = {
   vless: 'bg-brand-soft text-brand',
-  vmess: 'bg-amber-soft text-amber-600 dark:text-amber-300',
+  vmess: 'bg-sand-soft text-sand',
   trojan: 'bg-ok-soft text-ok',
-  hysteria2: 'bg-violet-soft text-violet-600 dark:text-violet-300',
-  hy2: 'bg-violet-soft text-violet-600 dark:text-violet-300',
+  hysteria2: 'bg-warn-soft text-warn',
+  hy2: 'bg-warn-soft text-warn',
   tuic: 'bg-brand-soft text-brand',
   anytls: 'bg-ok-soft text-ok',
   ss: 'bg-surface-soft text-muted'
@@ -114,11 +114,11 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-primary" @click="importOpen = true">批量粘贴导入</button>
     </header>
 
-    <div v-if="loading" class="rounded-2xl border border-line bg-surface px-5 py-10 text-center text-sm text-muted card-shadow">
+    <div v-if="loading" class="glass-panel rounded-[1.375rem] px-5 py-10 text-center text-sm text-muted">
       正在加载单节点…
     </div>
 
-    <div v-else-if="!nodes.length" class="rounded-2xl border border-dashed border-line bg-surface px-5 py-16 text-center card-shadow">
+    <div v-else-if="!nodes.length" class="glass-panel glass-panel-dashed rounded-[1.375rem] px-5 py-16 text-center">
       <p class="text-sm text-muted">节点池为空</p>
       <button type="button" class="btn btn-primary mt-4" @click="importOpen = true">批量粘贴导入</button>
     </div>
@@ -127,7 +127,7 @@ onBeforeUnmount(() => {
       <li
         v-for="node in nodes"
         :key="node.id"
-        class="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3 transition hover:shadow-md card-shadow"
+        class="glass-panel flex flex-wrap items-center gap-3 rounded-[1.375rem] px-4 py-3 transition duration-200 hover:-translate-y-0.5"
       >
         <span
           class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium uppercase"
@@ -156,10 +156,10 @@ onBeforeUnmount(() => {
 
     <div
       v-if="editing"
-      class="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      class="fixed inset-0 z-50 flex items-end justify-center bg-[#2b2a24]/45 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       @click.self="editing = null"
     >
-      <div class="w-full max-w-lg rounded-t-2xl border border-line bg-surface p-5 sm:rounded-2xl card-shadow">
+      <div class="glass-panel-strong w-full max-w-lg rounded-t-[1.375rem] p-5 sm:rounded-[1.375rem]">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold">编辑单节点</h2>
           <button type="button" class="btn btn-ghost px-2 py-1" @click="editing = null">✕</button>

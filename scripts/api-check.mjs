@@ -1,6 +1,22 @@
 // cf-sub-hub 本地接口端到端校验脚本。
 // 用法：先启动 `npm run pages:dev`，再执行 `npm run verify:api`。
 // 可用环境变量：CF_SUB_BASE（默认 http://127.0.0.1:8788）、CF_SUB_PASSWORD（默认 local-dev-password）。
+import { onRequest as middlewareOnRequest, resolveRedirectUrl } from '../functions/_middleware.js'
+import http from 'node:http'
+import { nodeToQuanxLine } from '../functions/lib/generators/quanx.js'
+import { sanitizeOutbound } from '../functions/lib/sanitizer.js'
+import {
+  buildNoticeMessage,
+  dispatchSubscriptionNotice,
+  escapeHtml,
+  formatBeijingTime,
+  maskToken,
+  resolveTelegramConfig,
+  sendTelegramMessage,
+  shouldNotifySubscription
+} from '../functions/lib/telegram.js'
+import { normalizeExternalBackend } from '../functions/lib/util.js'
+
 const BASE = process.env.CF_SUB_BASE || 'http://127.0.0.1:8788'
 const PASSWORD = process.env.CF_SUB_PASSWORD || 'local-dev-password'
 
@@ -67,7 +83,243 @@ const base64Batch = Buffer.from(
   'utf8'
 ).toString('base64')
 
+// 构造不带 D1 绑定的中间件上下文：命中 302 分支时若尝试查询数据库会立刻抛错。
+function mockContext(pathname, env) {
+  return {
+    request: new Request(`https://example.com${pathname}`),
+    env,
+    params: {},
+    next: async () => new Response('NEXT', { status: 299 })
+  }
+}
+
+// 纯函数级验收：中间件重定向、Telegram 格式化、圈 X 生成器与 Sing-Box 清洗。
+async function runUnitChecks() {
+  // --- 任务 1：REDIRECT_URL 302 ---
+  const redirectEnv = {
+    ADMIN_PATH: '/admin',
+    REDIRECT_URL: 'https://example.org/landing',
+    ASSETS: { fetch: async () => new Response('<div id="app"></div>', { status: 200 }) }
+  }
+  const redirectResponse = await middlewareOnRequest(mockContext('/random-scan-path', redirectEnv))
+  check('REDIRECT_URL 配置后未匹配路径返回 302', redirectResponse.status === 302, `status=${redirectResponse.status}`)
+  check(
+    '302 响应带 Location 头且指向配置地址',
+    redirectResponse.headers.get('location') === 'https://example.org/landing',
+    redirectResponse.headers.get('location') || ''
+  )
+
+  const adminResponse = await middlewareOnRequest(mockContext('/admin', redirectEnv))
+  check('REDIRECT_URL 不影响 /admin 路径', adminResponse.status === 200, `status=${adminResponse.status}`)
+  const subResponse = await middlewareOnRequest(mockContext('/sub/abc123', redirectEnv))
+  check('REDIRECT_URL 不影响 /sub/:token 路径', subResponse.status === 299, `status=${subResponse.status}`)
+  const apiResponse = await middlewareOnRequest(mockContext('/api/admin/settings', redirectEnv))
+  check('REDIRECT_URL 不影响 /api/* 路径', apiResponse.status === 299, `status=${apiResponse.status}`)
+  const assetResponse = await middlewareOnRequest(mockContext('/assets/index.js', redirectEnv))
+  check('REDIRECT_URL 不影响 /assets/* 静态资源', assetResponse.status === 299, `status=${assetResponse.status}`)
+  check(
+    '非法 REDIRECT_URL 视为未配置',
+    resolveRedirectUrl({ REDIRECT_URL: 'javascript:alert(1)' }) === '' &&
+      resolveRedirectUrl({ REDIRECT_URL: 'ftp://example.com' }) === '' &&
+      resolveRedirectUrl({}) === ''
+  )
+
+  // --- 任务 2：Telegram 播报模块 ---
+  // 实体串用拼接构造，避免编辑器把 & / < / > 直接解码成原字符。
+  const amp = '&' + 'amp;'
+  const lt = '&' + 'lt;'
+  const gt = '&' + 'gt;'
+  const escaped = escapeHtml('a & b < c > d')
+  check(
+    'HTML 转义覆盖 & < > 三个字符',
+    escaped === `a ${amp} b ${lt} c ${gt} d`,
+    escaped
+  )
+  check('Token 脱敏保留前 4 位与后 4 位', maskToken('abcdefghijklmn') === 'abcd****klmn', maskToken('abcdefghijklmn'))
+  check('极短 Token 保留前 2 位', maskToken('abc') === 'ab****', maskToken('abc'))
+  const beijing = formatBeijingTime(new Date('2026-12-01T00:00:00.000Z'))
+  check('北京时间格式为 YYYY-MM-DD HH:mm:ss', beijing === '2026-12-01 08:00:00', beijing)
+
+  const notice = buildNoticeMessage({
+    groupName: '示例组',
+    token: 'abcdefghijklmn',
+    status: 'success',
+    nodeCount: 48,
+    cacheState: '缓存命中',
+    outputFormat: 'singbox',
+    formatSource: '自动识别',
+    userAgent: 'Mozilla/5.0 <script> & "x"',
+    ip: '1.2.3.4',
+    geo: '上海 / 上海 / CN',
+    carrier: 'AS13335 Cloudflare'
+  })
+  const requiredFields = ['订阅组', 'Token', '状态', '节点', '格式', 'User-Agent', '来源 IP', '归属地', '运营商', '时间']
+  check(
+    '播报消息包含全部要求字段',
+    requiredFields.every((label) => notice.includes(label)),
+    requiredFields.filter((label) => !notice.includes(label)).join(',')
+  )
+  check('播报消息含节点数与缓存状态', notice.includes('48 个节点｜缓存命中'), '')
+  check('播报消息含输出格式与来源', notice.includes('singbox｜自动识别'), '')
+  check(
+    '播报消息对 User-Agent 做 HTML 转义',
+    !notice.includes('<script>') && notice.includes(`${lt}script${gt}`) && notice.includes(amp),
+    ''
+  )
+  check('播报消息使用 Telegram HTML 粗体标签', notice.includes('<b>订阅组</b>'), '')
+
+  check('raw=1 时跳过播报', shouldNotifySubscription({ rawMode: true }) === false)
+  check('普通请求保持播报', shouldNotifySubscription({ rawMode: false }) === true)
+
+  const envConfig = resolveTelegramConfig({ tg_enabled: '1' }, { TG_BOT_TOKEN: 'env-token', TG_CHAT_ID: 'env-chat' })
+  check(
+    'settings 留空时回退读取环境变量',
+    envConfig.botToken === 'env-token' && envConfig.chatId === 'env-chat',
+    JSON.stringify(envConfig)
+  )
+  const settingConfig = resolveTelegramConfig(
+    { tg_enabled: '1', tg_bot_token: 'db-token', tg_chat_id: 'db-chat' },
+    { TG_BOT_TOKEN: 'env-token', TG_CHAT_ID: 'env-chat' }
+  )
+  check(
+    'settings 已填写时优先使用数据库配置',
+    settingConfig.botToken === 'db-token' && settingConfig.chatId === 'db-chat',
+    JSON.stringify(settingConfig)
+  )
+  check('tg_notify_invalid 默认开启', resolveTelegramConfig({}, {}).notifyInvalid === true)
+
+  const emptySend = await sendTelegramMessage({})
+  check('Telegram 发送缺少凭据时返回中文失败原因', emptySend.ok === false && /未配置/.test(emptySend.error), emptySend.error)
+  const skipped = await dispatchSubscriptionNotice({}, { tg_enabled: '1' }, {})
+  check('播报入口缺少凭据时安全跳过且不抛异常', skipped.ok === false && skipped.skipped === true, JSON.stringify(skipped))
+
+  // --- 任务 3：Quantumult X 生成器 ---
+  const quanxVless = nodeToQuanxLine({
+    protocol: 'vless',
+    name: '圈X节点',
+    server: 'vless.example.com',
+    port: 443,
+    auth: { uuid: '11111111-1111-1111-1111-111111111111', flow: 'xtls-rprx-vision' },
+    tls: { enabled: true, sni: 'vless.example.com', reality: { enabled: true, publicKey: 'PUBKEY', shortId: '0123' } },
+    transport: { type: 'tcp' }
+  })
+  check(
+    '圈 X 输出 VLESS Reality 字段',
+    /vless=vless\.example\.com:443/.test(quanxVless || '') &&
+      /reality-base64-pubkey=PUBKEY/.test(quanxVless || '') &&
+      /reality-hex-shortid=0123/.test(quanxVless || ''),
+    quanxVless || ''
+  )
+  check('圈 X 裸 TCP 传输保留 vless-flow', /vless-flow=xtls-rprx-vision/.test(quanxVless || ''), quanxVless || '')
+  const quanxWs = nodeToQuanxLine({
+    protocol: 'vless',
+    name: 'ws节点',
+    server: 'ws.example.com',
+    port: 443,
+    auth: { uuid: 'u', flow: 'xtls-rprx-vision' },
+    tls: { enabled: true, sni: 'ws.example.com' },
+    transport: { type: 'ws', host: 'ws.example.com', path: '/ws' }
+  })
+  check('圈 X ws 传输不输出 vless-flow', !/vless-flow/.test(quanxWs || ''), quanxWs || '')
+  check(
+    '圈 X 静默跳过 hysteria2 / tuic',
+    nodeToQuanxLine({ protocol: 'hysteria2', name: 'hy2', server: 'a.com', port: 443 }) === null &&
+      nodeToQuanxLine({ protocol: 'tuic', name: 'tuic', server: 'a.com', port: 443 }) === null
+  )
+
+  // --- 任务 4：Sing-Box 严格清洗 ---
+  const dirtyVless = sanitizeOutbound({
+    type: 'vless',
+    tag: '节点A',
+    server: 'a.example.com',
+    server_port: '443',
+    uuid: 'u',
+    flow: 'xtls-rprx-vision',
+    network: 'ws',
+    'client-fingerprint': 'chrome',
+    'skip-cert-verify': true,
+    servername: 'a.example.com',
+    'ws-opts': { path: '/x' },
+    'reality-opts': { 'public-key': 'k' },
+    transport: { type: 'ws', path: '/x', headers: { Host: 'a.example.com' }, 'idle-timeout': '' },
+    tls: {
+      enabled: true,
+      server_name: 'a.example.com',
+      fingerprint: 'chrome',
+      'skip-cert-verify': true,
+      reality: { enabled: true, public_key: 'k', short_id: '01', 'public-key': 'x' }
+    }
+  })
+  check(
+    '清洗剔除 Clash 残留与未知字段',
+    !!dirtyVless &&
+      !('client-fingerprint' in dirtyVless) &&
+      !('skip-cert-verify' in dirtyVless) &&
+      !('servername' in dirtyVless) &&
+      !('ws-opts' in dirtyVless) &&
+      !('reality-opts' in dirtyVless),
+    JSON.stringify(dirtyVless)
+  )
+  check('清洗把 server_port 强转为合法整数', !!dirtyVless && dirtyVless.server_port === 443, String(dirtyVless?.server_port))
+  check('VLESS 非裸 TCP 传输删除 flow', !!dirtyVless && !('flow' in dirtyVless), '')
+  check(
+    '嵌套 tls 子对象按白名单裁剪',
+    !!dirtyVless &&
+      !!dirtyVless.tls &&
+      !('fingerprint' in dirtyVless.tls) &&
+      !!dirtyVless.tls.reality &&
+      !('public-key' in dirtyVless.tls.reality),
+    JSON.stringify(dirtyVless?.tls)
+  )
+  check(
+    '非法端口节点被跳过',
+    sanitizeOutbound({ type: 'trojan', tag: 'x', server: 'a.com', server_port: 70000, password: 'p' }) === null
+  )
+  const hy2 = sanitizeOutbound({
+    type: 'hysteria2',
+    tag: 'hy2',
+    server: 'a.com',
+    server_port: 443,
+    password: 'p',
+    up_mbps: '100 Mbps',
+    down_mbps: '50',
+    server_ports: ['443:8443'],
+    up: 'x'
+  })
+  check('Hysteria2 存在 server_ports 时删除 server_port', !!hy2 && !('server_port' in hy2), JSON.stringify(hy2))
+  check('Hysteria2 上下行速率提取纯整数', !!hy2 && hy2.up_mbps === 100 && hy2.down_mbps === 50, JSON.stringify(hy2))
+  const tuic = sanitizeOutbound({
+    type: 'tuic',
+    tag: 'tuic',
+    server: 'a.com',
+    server_port: 443,
+    uuid: 'u',
+    password: 'p',
+    udp_over_stream: true,
+    udp_relay_mode: 'native'
+  })
+  check(
+    'TUIC 开启 udp_over_stream 后删除 udp_relay_mode',
+    !!tuic && !('udp_relay_mode' in tuic) && tuic.udp_over_stream === true,
+    JSON.stringify(tuic)
+  )
+
+  // --- 任务 4：第三方后端地址标准化 ---
+  check(
+    '第三方后端地址标准化兼容尾部 /sub 与 ?',
+    normalizeExternalBackend('https://subapi.cmliussss.net/sub?') === 'https://subapi.cmliussss.net',
+    normalizeExternalBackend('https://subapi.cmliussss.net/sub?')
+  )
+  check(
+    '第三方后端地址标准化兼容尾部斜杠',
+    normalizeExternalBackend('https://url.v1.mk/') === 'https://url.v1.mk',
+    normalizeExternalBackend('https://url.v1.mk/')
+  )
+}
+
 async function main() {
+  await runUnitChecks()
+
   // 1. 伪装页
   const root = await call('/')
   check('伪装页返回 200 且不暴露代理关键词', root.status === 200 && !/vless|vmess|订阅|proxy/i.test(root.body), `status=${root.status}`)
@@ -246,7 +498,277 @@ async function main() {
   const groupList = await call('/api/admin/groups')
   check('删除后列表不再包含该组', !(groupList.body?.data || []).some((g) => g.id === group.id))
 
-  // 23. 退出登录
+  // 23. 重建订阅组用于后续新功能验收
+  const rebuilt = await call('/api/admin/groups', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: '新功能验收组',
+      converter_mode: 'builtin',
+      cache_ttl: 60,
+      items: nodeIds.map((id, index) => ({ item_type: 'node', item_id: id, sort_order: index }))
+    })
+  })
+  const featureToken = rebuilt.body?.data?.token
+  const featureGroupId = rebuilt.body?.data?.id
+  check('重建订阅组用于新功能验收', rebuilt.status === 200 && !!featureToken, `status=${rebuilt.status}`)
+
+  // 24. Quantumult X 输出与 UA 自动识别
+  const quanx = await call(`/sub/${featureToken}?target=quanx`)
+  check('quanx 输出含 [server_remote] 段', quanx.status === 200 && quanx.body.includes('[server_remote]'), `status=${quanx.status}`)
+  check(
+    'quanx 输出含 shadowsocks / vmess / trojan / vless 节点',
+    ['shadowsocks=', 'vmess=', 'trojan=', 'vless='].every((token) => quanx.body.includes(token)),
+    quanx.body.split('\n').slice(0, 4).join(' / ')
+  )
+  check(
+    'quanx 静默跳过 hysteria2 / tuic 等不支持协议',
+    !quanx.body.includes('hysteria2=') && !quanx.body.includes('tuic='),
+    ''
+  )
+  check('quanx 输出保留节点原名', quanx.body.includes('tag=重名'), '')
+  const uaQuanx = await call(`/sub/${featureToken}`, {
+    headers: { 'User-Agent': 'Quantumult%20X/1.0.30 (iPhone; iOS 17.0)' }
+  })
+  check(
+    'User-Agent 含 quantumult 时自动输出 quanx',
+    uaQuanx.status === 200 && uaQuanx.body.includes('[server_remote]'),
+    uaQuanx.body.slice(0, 30).replace(/\n/g, ' ')
+  )
+
+  // 25. 远程模板拉取失败回退内置默认模板
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      clash_template: 'https://127.0.0.1:9/template.yaml',
+      singbox_template: 'https://127.0.0.1:9/template.json'
+    })
+  })
+  const fallbackClash = await call(`/sub/${featureToken}?target=clash`)
+  check(
+    '远程模板不可达时 Clash 回退内置默认模板',
+    fallbackClash.status === 200 && /proxies:/.test(fallbackClash.body) && /proxy-groups:/.test(fallbackClash.body),
+    `status=${fallbackClash.status}`
+  )
+  const fallbackSingbox = await call(`/sub/${featureToken}?target=singbox`)
+  let fallbackJson = null
+  try {
+    fallbackJson = JSON.parse(fallbackSingbox.raw)
+  } catch {}
+  check(
+    '远程模板不可达时 Sing-Box 回退内置默认模板',
+    fallbackSingbox.status === 200 && !!fallbackJson && Array.isArray(fallbackJson.outbounds),
+    `status=${fallbackSingbox.status}`
+  )
+
+  // 26. Clash 第三方模板注入
+  const includeAllTemplate = [
+    'proxies: []',
+    'proxy-groups:',
+    '  - name: 全节点',
+    '    type: select',
+    '    include-all: true',
+    'rules: []'
+  ].join('\n')
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ clash_template: includeAllTemplate })
+  })
+  const includeAllOut = await call(`/sub/${featureToken}?target=clash`)
+  check('Clash include-all 分组被完整保留', /include-all: true/.test(includeAllOut.body), '')
+  check(
+    'Clash 模板节点仍写入顶层 proxies',
+    /type: vless/.test(includeAllOut.body) && /type: trojan/.test(includeAllOut.body),
+    ''
+  )
+
+  const placeholderTemplate = [
+    'proxies: []',
+    'proxy-groups:',
+    '  - name: 全部节点',
+    '    type: select',
+    '    proxies:',
+    '      - __ALL_NODES__',
+    'rules: []'
+  ].join('\n')
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ clash_template: placeholderTemplate })
+  })
+  const placeholderOut = await call(`/sub/${featureToken}?target=clash`)
+  check(
+    'Clash __ALL_NODES__ 占位符展开为全部节点名',
+    !placeholderOut.body.includes('__ALL_NODES__') && /重名/.test(placeholderOut.body),
+    ''
+  )
+
+  // include-all 分组与占位符分组共存：include-all 原样保留，其余分组照常展开
+  const mixedTemplate = [
+    'proxies: []',
+    'proxy-groups:',
+    '  - name: 全节点',
+    '    type: select',
+    '    include-all: true',
+    '  - name: 手动节点',
+    '    type: select',
+    '    proxies:',
+    '      - __ALL_NODES__',
+    'rules: []'
+  ].join('\n')
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ clash_template: mixedTemplate })
+  })
+  const mixedOut = await call(`/sub/${featureToken}?target=clash`)
+  check(
+    'Clash include-all 分组与占位符共存时各自生效',
+    /include-all: true/.test(mixedOut.body) &&
+      !mixedOut.body.includes('__ALL_NODES__') &&
+      /重名/.test(mixedOut.body),
+    ''
+  )
+
+  // 27. Sing-Box 第三方模板注入
+  const singboxPlaceholder = JSON.stringify({
+    outbounds: [
+      { type: 'selector', tag: '节点选择', outbounds: ['__ALL_NODES__', 'direct'] },
+      { type: 'direct', tag: 'direct' }
+    ],
+    route: { rules: [{ action: 'sniff' }], final: '节点选择' }
+  })
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ singbox_template: singboxPlaceholder })
+  })
+  const sbPlaceholderOut = await call(`/sub/${featureToken}?target=singbox`)
+  let sbPlaceholderJson = null
+  try {
+    sbPlaceholderJson = JSON.parse(sbPlaceholderOut.raw)
+  } catch {}
+  const sbSelector = (sbPlaceholderJson?.outbounds || []).find((outbound) => outbound.tag === '节点选择')
+  check(
+    'Sing-Box __ALL_NODES__ 占位符原地展开',
+    !!sbSelector && !sbSelector.outbounds.includes('__ALL_NODES__') && sbSelector.outbounds.includes('重名'),
+    JSON.stringify(sbSelector?.outbounds)
+  )
+  check(
+    'Sing-Box 聚合节点追加到 outbounds',
+    (sbPlaceholderJson?.outbounds || []).some((outbound) => outbound.type === 'vless'),
+    ''
+  )
+  check(
+    'Sing-Box 出站经过白名单清洗',
+    (sbPlaceholderJson?.outbounds || []).every(
+      (outbound) => !('client-fingerprint' in outbound) && !('skip-cert-verify' in outbound)
+    ),
+    ''
+  )
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ clash_template: '', singbox_template: '' })
+  })
+
+  // 28. 第三方后端地址标准化
+  const backendGroup = await call('/api/admin/groups', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: '第三方模式组',
+      converter_mode: 'external',
+      external_backend: 'https://subapi.cmliussss.net/sub?',
+      cache_ttl: 60,
+      items: []
+    })
+  })
+  check(
+    '第三方后端地址保存时完成标准化',
+    backendGroup.body?.data?.external_backend === 'https://subapi.cmliussss.net',
+    backendGroup.body?.data?.external_backend || ''
+  )
+  await call(`/api/admin/groups/${backendGroup.body?.data?.id}`, { method: 'DELETE' })
+
+  // 28b. 外部转换模式下 target=quanx 映射到后端 quanx 参数
+  const externalHits = []
+  const fakeBackend = http.createServer((req, res) => {
+    externalHits.push(req.url || '')
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end('proxies: []\n')
+  })
+  await new Promise((resolve) => fakeBackend.listen(0, '127.0.0.1', resolve))
+  const fakePort = fakeBackend.address().port
+  const quanxGroup = await call('/api/admin/groups', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: '圈X第三方模式组',
+      converter_mode: 'external',
+      external_backend: `http://127.0.0.1:${fakePort}`,
+      cache_ttl: 60,
+      items: []
+    })
+  })
+  const quanxGroupToken = quanxGroup.body?.data?.token
+  const quanxExternal = await call(`/sub/${quanxGroupToken}?target=quanx`)
+  const externalQuery = externalHits[externalHits.length - 1] || ''
+  check(
+    '外部转换模式把 target=quanx 透传给第三方后端',
+    quanxExternal.status === 200 && /[?&]target=quanx(&|$)/.test(externalQuery),
+    externalQuery
+  )
+  check(
+    '外部转换回调使用 raw=1 内部订阅地址',
+    decodeURIComponent(externalQuery).includes('target=base64&raw=1'),
+    externalQuery
+  )
+  await call(`/api/admin/groups/${quanxGroup.body?.data?.id}`, { method: 'DELETE' })
+  await new Promise((resolve) => fakeBackend.close(resolve))
+
+  // 29. Telegram 配置读写与测试通知接口
+  await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({
+      tg_enabled: true,
+      tg_bot_token: '123456:AAE-invalid-token',
+      tg_chat_id: '-1001234567890',
+      tg_notify_invalid: true
+    })
+  })
+  const tgSettings = await call('/api/admin/settings')
+  check(
+    'Telegram 配置写入 settings 键值表并可回读',
+    tgSettings.body?.data?.tg_enabled === '1' &&
+      tgSettings.body?.data?.tg_bot_token === '123456:AAE-invalid-token' &&
+      tgSettings.body?.data?.tg_chat_id === '-1001234567890' &&
+      tgSettings.body?.data?.tg_notify_invalid === '1',
+    JSON.stringify({
+      enabled: tgSettings.body?.data?.tg_enabled,
+      notify: tgSettings.body?.data?.tg_notify_invalid
+    })
+  )
+  const tgTest = await call('/api/admin/settings/tg-test', { method: 'POST', body: '{}' })
+  check(
+    'Telegram 测试接口返回中文结果',
+    tgTest.status === 200 || /[一-龥]/.test(String(tgTest.body?.error || '')),
+    `status=${tgTest.status} ${tgTest.body?.error || tgTest.body?.data?.message || ''}`
+  )
+  const tgDisabled = await call('/api/admin/settings', {
+    method: 'PUT',
+    body: JSON.stringify({ tg_enabled: false, tg_bot_token: '', tg_chat_id: '' })
+  })
+  check('Telegram 播报开关可以关闭', tgDisabled.status === 200 && tgDisabled.body?.data?.tg_enabled === '0', '')
+
+  await call(`/api/admin/groups/${featureGroupId}`, { method: 'DELETE' })
+
+  // 清理本脚本导入的单节点，避免污染后续浏览器验收的空态前置条件。
+  for (const nodeId of nodeIds) {
+    await call(`/api/admin/nodes/${nodeId}`, { method: 'DELETE' })
+  }
+  const nodeListAfter = await call('/api/admin/nodes')
+  const remainingNodes = nodeListAfter.body?.data || []
+  check(
+    '验收结束后清理导入的单节点',
+    !remainingNodes.some((node) => nodeIds.includes(node.id)),
+    `remaining=${remainingNodes.length}`
+  )
+
+  // 30. 退出登录
   const logout = await call('/api/auth/logout', { method: 'POST' })
   const afterLogout = await call('/api/admin/groups')
   check('退出登录后后台接口恢复 401', logout.status === 200 && afterLogout.status === 401, `status=${afterLogout.status}`)

@@ -1,6 +1,11 @@
 // Sing-Box 1.12+ JSON 输出：使用新版 route action 与远程 .srs 规则集。
 
+import { sanitizeOutbound } from '../sanitizer.js'
 import { DEFAULT_SINGBOX_RULES, DEFAULT_SINGBOX_RULE_SET, DEFAULT_SINGBOX_TEMPLATE } from '../templates.js'
+import { fetchRemoteTemplate, isRemoteTemplate } from '../template-loader.js'
+
+// 模板中可用的聚合节点占位符。
+export const ALL_NODES_PLACEHOLDER = '__ALL_NODES__'
 
 function singboxTls(node) {
   const tls = node.tls || {}
@@ -162,29 +167,78 @@ function sanitize(config) {
   return config
 }
 
-export function generateSingbox(nodes, options = {}) {
+// 模板既支持粘贴原文，也支持单行远程 URL；拉取失败时回退内置默认模板。
+async function resolveTemplateSource(value) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (!raw) return ''
+  if (!isRemoteTemplate(raw)) return raw
+  const remote = await fetchRemoteTemplate(raw)
+  return remote.ok ? remote.body : ''
+}
+
+// Sing-Box 出站注入规则：
+// 1. 聚合节点追加到 outbounds；
+// 2. 含 __ALL_NODES__ 占位符的分组原地展开；
+// 3. 模板无占位符时自动追加到首个 selector 类型出站组。
+function buildOutbounds(config, proxyOutbounds, names) {
+  const existing = Array.isArray(config.outbounds)
+    ? config.outbounds.filter((item) => item && typeof item === 'object')
+    : []
+
+  let hasPlaceholder = false
+  for (const outbound of existing) {
+    if (!Array.isArray(outbound.outbounds)) continue
+    if (!outbound.outbounds.includes(ALL_NODES_PLACEHOLDER)) continue
+    hasPlaceholder = true
+    outbound.outbounds = outbound.outbounds.flatMap((item) =>
+      item === ALL_NODES_PLACEHOLDER ? [...names] : [item]
+    )
+  }
+
+  const existingTags = new Set(existing.map((item) => item.tag).filter(Boolean))
+  const missing = proxyOutbounds.filter((item) => !existingTags.has(item.tag))
+  const outbounds = [...existing, ...missing]
+
+  if (!outbounds.some((item) => item.tag === 'direct')) {
+    outbounds.push({ type: 'direct', tag: 'direct' })
+  }
+
+  if (!hasPlaceholder && names.length) {
+    const selector = outbounds.find(
+      (item) => item.type === 'selector' && Array.isArray(item.outbounds)
+    )
+    if (selector) {
+      const additions = names.filter((name) => !selector.outbounds.includes(name))
+      if (additions.length) selector.outbounds = [...selector.outbounds, ...additions]
+    } else {
+      outbounds.unshift({
+        type: 'selector',
+        tag: '节点选择',
+        outbounds: [...names, 'direct'],
+        default: names[0]
+      })
+    }
+  }
+
+  return outbounds
+}
+
+export async function generateSingbox(nodes, options = {}) {
   const names = nodes.map((node) => node.name)
-  const proxyOutbounds = nodes.map(nodeToSingboxOutbound).filter(Boolean)
-  const outbounds = [
-    {
-      type: 'selector',
-      tag: '节点选择',
-      outbounds: [...names, 'direct'],
-      default: names.length ? names[0] : 'direct'
-    },
-    { type: 'selector', tag: '国内直连', outbounds: ['direct', '节点选择'] },
-    { type: 'selector', tag: '兜底匹配', outbounds: ['节点选择', 'direct'] },
-    { type: 'direct', tag: 'direct' },
-    ...proxyOutbounds
-  ]
+  // 节点出站统一走严格清洗，非法节点直接丢弃。
+  const proxyOutbounds = nodes
+    .map(nodeToSingboxOutbound)
+    .filter(Boolean)
+    .map((outbound) => sanitizeOutbound(outbound))
+    .filter(Boolean)
 
   const rules = Array.isArray(options.singboxRules) && options.singboxRules.length ? options.singboxRules : DEFAULT_SINGBOX_RULES
   const ruleSet = Array.isArray(options.singboxRuleSet) && options.singboxRuleSet.length ? options.singboxRuleSet : DEFAULT_SINGBOX_RULE_SET
 
-  const custom = typeof options.singboxTemplate === 'string' ? options.singboxTemplate.trim() : ''
+  const custom = await resolveTemplateSource(options.singboxTemplate)
   const render = (source) =>
     source
-      .replace(/\{\{OUTBOUNDS\}\}/g, JSON.stringify(outbounds))
+      .replace(/\{\{OUTBOUNDS\}\}/g, JSON.stringify([...defaultOutbounds(names), ...proxyOutbounds]))
       .replace(/\{\{RULES\}\}/g, JSON.stringify(rules))
       .replace(/\{\{RULE_SET\}\}/g, JSON.stringify(ruleSet))
       .replace(/\{\{FINAL\}\}/g, JSON.stringify('节点选择'))
@@ -202,9 +256,9 @@ export function generateSingbox(nodes, options = {}) {
       config = null
     }
   }
-  if (!config) config = { outbounds, route: { rules, rule_set: ruleSet, final: '节点选择' } }
+  if (!config) config = { outbounds: [], route: { rules, rule_set: ruleSet, final: '节点选择' } }
 
-  if (!Array.isArray(config.outbounds)) config.outbounds = outbounds
+  config.outbounds = buildOutbounds(config, proxyOutbounds, names)
   if (!config.route || typeof config.route !== 'object') config.route = {}
   if (!Array.isArray(config.route.rules)) config.route.rules = rules
   if (!Array.isArray(config.route.rule_set)) config.route.rule_set = ruleSet
@@ -216,4 +270,19 @@ export function generateSingbox(nodes, options = {}) {
     body: `${JSON.stringify(config, null, 2)}\n`,
     contentType: 'application/json; charset=utf-8'
   }
+}
+
+// 内置出站分组模板。
+function defaultOutbounds(names) {
+  return [
+    {
+      type: 'selector',
+      tag: '节点选择',
+      outbounds: [...names, 'direct'],
+      default: names.length ? names[0] : 'direct'
+    },
+    { type: 'selector', tag: '国内直连', outbounds: ['direct', '节点选择'] },
+    { type: 'selector', tag: '兜底匹配', outbounds: ['节点选择', 'direct'] },
+    { type: 'direct', tag: 'direct' }
+  ]
 }

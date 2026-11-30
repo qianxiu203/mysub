@@ -1,6 +1,6 @@
 // 订阅组读取与编排辅助：条目归一化、资源名称解析与汇总统计。
 
-import { allRows, randomToken, run, toInt } from './util.js'
+import { allRows, normalizeExternalBackend, randomToken, run, toInt } from './util.js'
 
 export const ITEM_TYPES = ['sub', 'node']
 export const CONVERTER_MODES = ['builtin', 'external']
@@ -36,7 +36,7 @@ export function validateGroupFields(body) {
   const converterMode = String(body.converter_mode || 'builtin').trim() || 'builtin'
   if (!CONVERTER_MODES.includes(converterMode)) return { error: '转换引擎取值非法' }
 
-  const externalBackend = String(body.external_backend ?? '').trim()
+  const externalBackend = normalizeExternalBackend(body.external_backend)
   if (externalBackend && !/^https?:\/\//i.test(externalBackend)) {
     return { error: '第三方后端地址必须以 http:// 或 https:// 开头' }
   }

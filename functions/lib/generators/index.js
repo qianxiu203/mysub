@@ -2,11 +2,12 @@
 
 import { generateBase64 } from './base64.js'
 import { generateClash } from './clash.js'
+import { generateQuanx } from './quanx.js'
 import { generateSingbox } from './singbox.js'
 import { generateLoon, generateSurge } from './surge_loon.js'
 
-export const TARGETS = ['auto', 'clash', 'singbox', 'base64', 'surge', 'loon']
-export const STRUCTURED_TARGETS = ['clash', 'singbox', 'surge', 'loon']
+export const TARGETS = ['auto', 'clash', 'singbox', 'base64', 'surge', 'loon', 'quanx']
+export const STRUCTURED_TARGETS = ['clash', 'singbox', 'surge', 'loon', 'quanx']
 
 export function detectTarget(userAgent, requested) {
   const wanted = String(requested || '').toLowerCase()
@@ -24,6 +25,7 @@ export function detectTarget(userAgent, requested) {
   ) {
     return 'singbox'
   }
+  if (ua.includes('quantumult') || ua.includes('quanx')) return 'quanx'
   if (ua.includes('surge')) return 'surge'
   if (ua.includes('loon')) return 'loon'
   return 'base64'
@@ -57,12 +59,14 @@ export function withSafeNames(nodes) {
   return nodes.map((node, index) => ({ ...node, name: names[index] }))
 }
 
-export function generate(target, nodes, options = {}) {
+export async function generate(target, nodes, options = {}) {
   switch (target) {
     case 'clash':
       return generateClash(nodes, options)
     case 'singbox':
       return generateSingbox(nodes, options)
+    case 'quanx':
+      return generateQuanx(nodes, options)
     case 'surge':
       return generateSurge(nodes, options)
     case 'loon':
@@ -72,4 +76,11 @@ export function generate(target, nodes, options = {}) {
   }
 }
 
-export { generateBase64, generateClash, generateSingbox, generateLoon, generateSurge }
+export {
+  generateBase64,
+  generateClash,
+  generateQuanx,
+  generateSingbox,
+  generateLoon,
+  generateSurge
+}

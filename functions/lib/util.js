@@ -107,3 +107,16 @@ export function toInt(value, fallback = 0) {
   const num = Number.parseInt(value, 10)
   return Number.isFinite(num) ? num : fallback
 }
+
+// 第三方转换后端地址标准化：兼容用户输入带或不带尾部 /sub 与 ? 的情况。
+// 标准化后得到的是后端根地址，请求时统一拼接 /sub?xxx。
+export function normalizeExternalBackend(value) {
+  let raw = String(value || '').trim()
+  if (!raw) return ''
+  raw = raw.replace(/\s+/g, '')
+  raw = raw.split('#')[0].split('?')[0]
+  raw = raw.replace(/\/+$/, '')
+  raw = raw.replace(/\/sub$/i, '')
+  raw = raw.replace(/\/+$/, '')
+  return raw
+}

@@ -4,9 +4,9 @@ defineProps({
 })
 
 const styles = {
-  info: 'border-line bg-surface text-ink',
-  success: 'border-ok/40 bg-ok-soft text-ok',
-  error: 'border-warn/40 bg-warn-soft text-warn'
+  info: 'glass-panel-strong text-ink',
+  success: 'glass-ok glass-blur text-ok',
+  error: 'glass-warn glass-blur text-warn'
 }
 </script>
 
@@ -16,7 +16,7 @@ const styles = {
       <div
         v-for="toast in toasts"
         :key="toast.id"
-        class="pointer-events-auto rounded-xl border px-4 py-3 text-sm shadow-lg card-shadow"
+        class="pointer-events-auto rounded-xl border px-4 py-3 text-sm"
         :class="styles[toast.type] || styles.info"
         role="status"
       >

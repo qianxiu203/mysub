@@ -2,6 +2,10 @@
 
 import yaml from 'js-yaml'
 import { DEFAULT_CLASH_RULES, DEFAULT_CLASH_TEMPLATE } from '../templates.js'
+import { fetchRemoteTemplate, isRemoteTemplate } from '../template-loader.js'
+
+// 模板中可用的聚合节点占位符。
+export const ALL_NODES_PLACEHOLDER = '__ALL_NODES__'
 
 function clean(value) {
   if (Array.isArray(value)) {
@@ -117,10 +121,38 @@ export function nodeToClashProxy(node) {
   return clean(proxy)
 }
 
+// 把模板里的 __ALL_NODES__ 占位符原地展开为全部聚合节点名。
+function expandProxyGroup(group, names) {
+  if (!group || !Array.isArray(group.proxies)) return false
+  if (!group.proxies.includes(ALL_NODES_PLACEHOLDER)) return false
+  group.proxies = group.proxies.flatMap((item) =>
+    item === ALL_NODES_PLACEHOLDER ? [...names] : [item]
+  )
+  return true
+}
+
+// 第三方模板的分组注入规则：
+// 1. 使用 Mihomo include-all: true 的分组完整保留，不做任何展开；
+// 2. 含 __ALL_NODES__ 占位符的分组原地展开；
+// 3. 主选择组 proxies 为空时自动填入全部聚合节点名。
 function ensureProxyGroups(groups, names, defaults) {
   if (!Array.isArray(groups) || !groups.length) return defaults
+  const hasIncludeAll = groups.some((group) => group && group['include-all'] === true)
+
+  let expanded = false
+  for (const group of groups) {
+    // include-all 分组完整保留，其余分组里的占位符照常展开。
+    if (group && group['include-all'] === true) continue
+    expanded = expandProxyGroup(group, names) || expanded
+  }
+  if (hasIncludeAll || expanded) return groups
+
   const selector = groups.find((group) => group && group.name === '节点选择')
   if (selector && Array.isArray(selector.proxies)) {
+    if (!selector.proxies.length) {
+      selector.proxies = [...names]
+      return groups
+    }
     const missing = names.filter((name) => !selector.proxies.includes(name))
     if (missing.length) selector.proxies = [...selector.proxies, ...missing]
     return groups
@@ -128,7 +160,16 @@ function ensureProxyGroups(groups, names, defaults) {
   return [defaults[0], ...groups]
 }
 
-export function generateClash(nodes, options = {}) {
+// 模板既支持粘贴原文，也支持单行远程 URL；拉取失败时回退内置默认模板。
+async function resolveTemplateSource(value) {
+  const raw = typeof value === 'string' ? value.trim() : ''
+  if (!raw) return ''
+  if (!isRemoteTemplate(raw)) return raw
+  const remote = await fetchRemoteTemplate(raw)
+  return remote.ok ? remote.body : ''
+}
+
+export async function generateClash(nodes, options = {}) {
   const names = nodes.map((node) => node.name)
   const proxies = nodes.map(nodeToClashProxy).filter((proxy) => proxy && proxy.name)
   const rules = Array.isArray(options.clashRules) && options.clashRules.length ? options.clashRules : DEFAULT_CLASH_RULES
@@ -142,7 +183,7 @@ export function generateClash(nodes, options = {}) {
   const namesYaml = names.length ? names.map((name) => `      - ${JSON.stringify(name)}`).join('\n') : '      - DIRECT'
   const rulesYaml = rules.map((rule) => `  - ${JSON.stringify(String(rule))}`).join('\n')
 
-  const custom = typeof options.clashTemplate === 'string' ? options.clashTemplate.trim() : ''
+  const custom = await resolveTemplateSource(options.clashTemplate)
   const render = (source) =>
     source
       .replace(/\{\{PROXIES\}\}/g, proxiesYaml)

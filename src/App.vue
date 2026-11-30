@@ -79,7 +79,9 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-canvas text-ink">
+  <div class="min-h-screen text-ink">
+    <div class="ambient-canvas" aria-hidden="true"></div>
+
     <div
       v-if="!ready"
       class="flex min-h-screen items-center justify-center text-sm text-muted"
@@ -97,7 +99,7 @@ onMounted(() => {
         @toggle-theme="toggleTheme"
         @logout="handleLogout"
       />
-      <main class="mx-auto w-full max-w-6xl px-4 pb-16 pt-24 sm:px-6">
+      <main class="mx-auto w-full max-w-6xl px-4 pb-16 pt-32 sm:px-6 sm:pt-24">
         <component :is="views[view]" />
       </main>
     </template>

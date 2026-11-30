@@ -35,10 +35,10 @@ function modalButton(page, label) {
   return page.locator('.fixed.inset-0 button', { hasText: label }).last()
 }
 
-// 设置页三段内容共用一个展开状态；展开某段前先判断它是否已经展开。
-async function openSection(page, index) {
+// 设置页各段共用一个展开状态；展开某段前先判断它是否已经展开。
+async function openSection(page, title) {
   // 分段标题按钮是 article 的直接子元素，段内的其它按钮位于更深层级。
-  const header = page.locator('main article > button').nth(index)
+  const header = page.locator('main article > button', { hasText: title }).first()
   const label = await header.innerText()
   if (!label.includes('收起')) {
     await header.click()
@@ -138,6 +138,13 @@ async function run(browser) {
   check('导入后提示成功与跳过条数', /导入完成/.test(await page.locator('body').innerText()))
   await shot(page, '05-nodes')
 
+  // 记录本轮导入的节点，脚本结束时清理，保证浏览器验收可重复运行。
+  const importedNodeIds = await page.request
+    .get(`${BASE}/api/admin/nodes`)
+    .then((response) => response.json())
+    .then((payload) => (payload.data || []).map((node) => node.id))
+  check('导入后节点池可回读', importedNodeIds.length === 4, `count=${importedNodeIds.length}`)
+
   // --- 编辑单个节点 ---
   await page.locator('main button:has-text("编辑")').first().click()
   await page.waitForSelector('h2:has-text("编辑单节点")', { timeout: 5000 })
@@ -177,6 +184,13 @@ async function run(browser) {
   check('不可达机场源已创建并显示错误提示', subsBody.includes('测试机场') && /超时|失败|错误/.test(subsBody), subsBody.slice(0, 90).replace(/\n/g, ' '))
   await shot(page, '08-subs-with-error')
 
+  // 记录本轮创建的机场源，脚本结束时清理，保证浏览器验收可重复运行。
+  const testSubIds = await page.request
+    .get(`${BASE}/api/admin/subs`)
+    .then((response) => response.json())
+    .then((payload) => (payload.data || []).filter((sub) => sub.name === '测试机场').map((sub) => sub.id))
+  check('机场源创建后可回读', testSubIds.length === 1, `count=${testSubIds.length}`)
+
   // --- 订阅组页创建分组 ---
   await page.click('header nav button:has-text("订阅组")')
   await page.waitForTimeout(700)
@@ -212,14 +226,42 @@ async function run(browser) {
   check('高级选项可展开并显示转换引擎选项', /自研内置引擎/.test(advBody) && /第三方转换后端/.test(advBody))
   check('高级选项含远程规则配置输入', /远程规则|规则配置/.test(advBody))
   await shot(page, '10b-group-advanced')
+
+  // 订阅组弹窗内的第三方后端 / 远程规则快捷预设
+  const backendPreset = page.locator('.fixed.inset-0 [data-test="backend-preset"]')
+  const backendPresetOptions = await backendPreset.locator('option').allTextContents()
+  check('订阅组第三方后端预设含 4 个常用后端', backendPresetOptions.length === 5, backendPresetOptions.join('/'))
+  await backendPreset.selectOption('https://subapi.cmliussss.net')
+  await page.waitForTimeout(300)
+  const backendPresetValue = await page.locator('.fixed.inset-0 [data-test="backend-input"]').inputValue()
+  check('订阅组第三方后端快捷预设可一键填入', backendPresetValue === 'https://subapi.cmliussss.net', backendPresetValue)
+
+  const rulePreset = page.locator('.fixed.inset-0 [data-test="rule-preset"]')
+  const rulePresetOptions = await rulePreset.locator('option').allTextContents()
+  check('订阅组远程规则预设含 5 个 ACL4SSR 规则', rulePresetOptions.length === 6, rulePresetOptions.join('/'))
+  const acl4ssrUrl =
+    'https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/ACL4SSR_Online.ini'
+  await rulePreset.selectOption(acl4ssrUrl)
+  await page.waitForTimeout(300)
+  const rulePresetValue = await page.locator('.fixed.inset-0 [data-test="rule-input"]').inputValue()
+  check('订阅组远程规则快捷预设可一键填入', rulePresetValue === acl4ssrUrl, rulePresetValue)
+  await shot(page, '10c-group-presets')
+
   await modalButton(page, '取消').click()
   await page.waitForTimeout(500)
 
   // --- 格式切换 ---
-  await page.locator('main select').first().selectOption('clash')
+  const formatSelect = page.locator('main [data-test="format-select"]').first()
+  const formatOptions = await formatSelect.locator('option').allTextContents()
+  check('格式下拉框包含 Quantumult X 选项', formatOptions.includes('Quantumult X'), formatOptions.join('/'))
+  await formatSelect.selectOption('clash')
   await page.waitForTimeout(500)
   const clashLink = await copyLink(page)
   check('格式切换影响订阅链接参数', /target=clash/.test(clashLink), clashLink.slice(-40))
+  await formatSelect.selectOption('quanx')
+  await page.waitForTimeout(400)
+  const quanxLink = await copyLink(page)
+  check('选择 Quantumult X 后订阅链接带 target=quanx', /target=quanx/.test(quanxLink), quanxLink.slice(-40))
   const copyBody = await page.locator('body').innerText()
   check('复制链接给出反馈提示', /已复制|复制成功/.test(copyBody))
   await shot(page, '11-groups-after-copy')
@@ -266,11 +308,26 @@ async function run(browser) {
   await page.click('header nav button:has-text("设置")')
   await page.waitForTimeout(900)
   const settingsBody = await page.locator('main').innerText()
-  check('设置页展示三项配置', /第三方转换后端|Clash 模板|Sing-Box 模板/.test(settingsBody), settingsBody.slice(0, 80).replace(/\n/g, ' '))
+  check(
+    '设置页展示四项配置',
+    /第三方转换后端/.test(settingsBody) &&
+      /Clash/.test(settingsBody) &&
+      /Sing-Box/.test(settingsBody) &&
+      /Telegram 订阅播报/.test(settingsBody),
+    settingsBody.slice(0, 80).replace(/\n/g, ' ')
+  )
   await shot(page, '13-settings')
 
   // 展开第三方后端段（默认已展开）
-  await openSection(page, 0)
+  await openSection(page, '第三方转换后端')
+  const settingsBackendPreset = page.locator('[data-test="settings-backend-preset"]')
+  const settingsBackendOptions = await settingsBackendPreset.locator('option').allTextContents()
+  check('设置页第三方后端预设含 4 个常用后端', settingsBackendOptions.length === 5, settingsBackendOptions.join('/'))
+  await settingsBackendPreset.selectOption('https://url.v1.mk')
+  await page.waitForTimeout(300)
+  const settingsPresetBackend = await page.locator('[data-test="settings-backend-input"]').inputValue()
+  check('设置页第三方后端快捷预设可一键填入', settingsPresetBackend === 'https://url.v1.mk', settingsPresetBackend)
+
   const backendInput = page.locator('main article input.field:not([type])').first()
   await backendInput.fill('https://127.0.0.1:9')
   await page.locator('main button:has-text("测活")').first().click()
@@ -280,10 +337,33 @@ async function run(browser) {
   await shot(page, '14-settings-health')
 
   // 展开 Clash 模板段并保存
-  await openSection(page, 1)
+  await openSection(page, 'Clash')
   const templateBody = await page.locator('main').innerText()
   check('Clash 模板段展示占位符说明', /PROXIES/.test(templateBody))
+  check('模板段展示 __ALL_NODES__ 与远程 URL 提示', /__ALL_NODES__/.test(templateBody) && /远程/.test(templateBody))
+
+  // 快捷预设：一键填入内置轻量规则集骨架
+  await page.locator('[data-test="template-preset-clash"]').selectOption('clash')
+  await page.waitForTimeout(400)
+  const clashPresetText = await page.locator('main article textarea').first().inputValue()
+  check(
+    '设置页 Clash 快捷预设可一键填入轻量规则集',
+    /rule-providers/.test(clashPresetText) && /cn\.mrs/.test(clashPresetText),
+    clashPresetText.replace(/\n/g, ' ').slice(0, 60)
+  )
+
+  await openSection(page, 'Sing-Box')
+  await page.locator('[data-test="template-preset-singbox"]').selectOption('singbox')
+  await page.waitForTimeout(400)
+  const singboxPresetText = await page.locator('main article textarea').first().inputValue()
+  check(
+    '设置页 Sing-Box 快捷预设可一键填入轻量规则集',
+    /rule_set/.test(singboxPresetText) && /cache_file/.test(singboxPresetText) && /cn\.srs/.test(singboxPresetText),
+    singboxPresetText.replace(/\n/g, ' ').slice(0, 60)
+  )
+
   const customTemplate = 'mixed-port: 7899\nmode: rule\nproxies: []\nproxy-groups: []\nrules: []\n'
+  await openSection(page, 'Clash')
   const templateArea = page.locator('main article textarea').first()
   await templateArea.fill(customTemplate)
   await shot(page, '15-settings-template')
@@ -296,10 +376,10 @@ async function run(browser) {
   await page.waitForTimeout(1500)
   await page.click('header nav button:has-text("设置")')
   await page.waitForTimeout(1200)
-  await openSection(page, 0)
+  await openSection(page, '第三方转换后端')
   const savedBackend = await page.locator('main article input.field:not([type])').first().inputValue()
   check('设置刷新后保持后端地址', savedBackend === 'https://127.0.0.1:9', savedBackend)
-  await openSection(page, 1)
+  await openSection(page, 'Clash')
   const savedTemplate = await page.locator('main article textarea').first().inputValue()
   check('设置刷新后保持模板内容', savedTemplate.includes('mixed-port: 7899'), savedTemplate.replace(/\n/g, ' ').slice(0, 50))
 
@@ -314,11 +394,58 @@ async function run(browser) {
   const restored = await page.locator('main article textarea').first().inputValue()
   check('恢复内置默认回填默认模板', restored.includes('{{PROXIES}}'), restored.replace(/\n/g, ' ').slice(0, 50))
 
+  // --- Telegram 订阅播报配置区 ---
+  await openSection(page, 'Telegram')
+  const tgEnabledSwitch = page.locator('[data-test="tg-enabled-switch"] [role="switch"]')
+  const tgEnabledBefore = await tgEnabledSwitch.getAttribute('aria-checked')
+  await tgEnabledSwitch.click()
+  await page.waitForTimeout(400)
+  const tgEnabledAfter = await tgEnabledSwitch.getAttribute('aria-checked')
+  check('Telegram 播报开关可切换', tgEnabledBefore !== tgEnabledAfter, `${tgEnabledBefore} -> ${tgEnabledAfter}`)
+
+  const tgInvalidSwitch = page.locator('[data-test="tg-notify-invalid-switch"] [role="switch"]')
+  const tgInvalidBefore = await tgInvalidSwitch.getAttribute('aria-checked')
+  await tgInvalidSwitch.click()
+  await page.waitForTimeout(400)
+  const tgInvalidAfter = await tgInvalidSwitch.getAttribute('aria-checked')
+  check('无效 Token 播报开关可切换', tgInvalidBefore !== tgInvalidAfter, `${tgInvalidBefore} -> ${tgInvalidAfter}`)
+
+  const tgTokenInput = page.locator('[data-test="tg-token-input"]')
+  await tgTokenInput.fill('123456789:AAExxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')
+  const tgTokenType = await tgTokenInput.getAttribute('type')
+  await page.locator('[data-test="tg-token-toggle"]').click()
+  await page.waitForTimeout(300)
+  const tgTokenShownType = await tgTokenInput.getAttribute('type')
+  check('Telegram Bot Token 默认遮罩且可切换显示', tgTokenType === 'password' && tgTokenShownType === 'text', `${tgTokenType} -> ${tgTokenShownType}`)
+
+  await page.locator('[data-test="tg-chat-id-input"]').fill('-1001234567890')
+  await shot(page, '15b-settings-telegram')
+
+  // 发送测试通知：用占位凭据触发失败路径，验证按钮实时返回中文原因
+  await page.locator('[data-test="tg-test-button"]').click()
+  await page.waitForSelector('[data-test="tg-test-result"]', { timeout: 20000 })
+  await page.waitForTimeout(500)
+  const tgTestMessage = await page.locator('[data-test="tg-test-result"]').innerText()
+  check('Telegram 测试通知按钮实时返回中文结果', /[一-龥]/.test(tgTestMessage), tgTestMessage.slice(0, 80))
+  await shot(page, '15c-settings-tg-test')
+
   // 还原设置，避免污染后续本地数据
-  await openSection(page, 0)
+  await openSection(page, '第三方转换后端')
   await page.locator('main article input.field:not([type])').first().fill('')
-  await openSection(page, 1)
+  await openSection(page, 'Clash')
   await page.locator('main article textarea').first().fill('')
+  await openSection(page, 'Sing-Box')
+  await page.locator('main article textarea').first().fill('')
+  await openSection(page, 'Telegram')
+  await tgEnabledSwitch.click()
+  await page.waitForTimeout(300)
+  const tgInvalidRestore = await page.locator('[data-test="tg-notify-invalid-switch"] [role="switch"]').getAttribute('aria-checked')
+  if (tgInvalidRestore !== 'true') {
+    await page.locator('[data-test="tg-notify-invalid-switch"] [role="switch"]').click()
+    await page.waitForTimeout(300)
+  }
+  await page.locator('[data-test="tg-token-input"]').fill('')
+  await page.locator('[data-test="tg-chat-id-input"]').fill('')
   await page.locator('main button:has-text("保存设置")').click()
   await page.waitForTimeout(1200)
 
@@ -361,6 +488,14 @@ async function run(browser) {
   check('移动端设置页无横向溢出', mobileSettingsOverflow <= 2, `overflow=${mobileSettingsOverflow}px`)
   await shot(mobilePage, '19-mobile-settings')
 
+  // 移动端 Telegram 配置区：展开后仍不横向溢出
+  await openSection(mobilePage, 'Telegram')
+  await mobilePage.waitForTimeout(400)
+  const mobileTgOverflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+  const mobileTgVisible = await mobilePage.locator('[data-test="tg-token-input"]').isVisible()
+  check('移动端 Telegram 配置区可见且无横向溢出', mobileTgVisible && mobileTgOverflow <= 2, `overflow=${mobileTgOverflow}px`)
+  await shot(mobilePage, '19b-mobile-settings-telegram')
+
   // 移动端弹窗尺寸
   await mobilePage.click('header nav button:has-text("订阅组")')
   await mobilePage.waitForTimeout(900)
@@ -386,13 +521,31 @@ async function run(browser) {
   check('删除订阅组后卡片消失', !afterDelete.includes('浏览器验收组'), afterDelete.replace(/\n/g, ' ').slice(0, 60))
   await shot(page, '21-after-delete')
 
+  // 清理本轮导入的节点，保持本地数据干净
+  for (const nodeId of importedNodeIds) {
+    await page.request.delete(`${BASE}/api/admin/nodes/${nodeId}`)
+  }
+  const nodePool = await page.request.get(`${BASE}/api/admin/nodes`).then((response) => response.json())
+  check('验收结束后节点池已清理', (nodePool.data || []).length === 0, `remaining=${(nodePool.data || []).length}`)
+
+  // 清理本轮创建的机场源，保持本地数据干净
+  for (const subId of testSubIds) {
+    await page.request.delete(`${BASE}/api/admin/subs/${subId}`)
+  }
+  const subPool = await page.request.get(`${BASE}/api/admin/subs`).then((response) => response.json())
+  check('验收结束后机场源列表已清理', (subPool.data || []).length === 0, `remaining=${(subPool.data || []).length}`)
+
   // --- 控制台错误 ---
   check('浏览器无未捕获异常', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 200))
-  // 浏览器会把任何 4xx 响应记为控制台 error；故意输错密码的那一次 401 属于预期。
+  // 浏览器会把任何 4xx/5xx 响应记为控制台 error；故意输错密码的 401 与失败路径测试通知的 502 属于预期。
   const expectedErrors = consoleErrors.filter((text) => /status of 401/.test(text))
-  const unexpectedErrors = consoleErrors.filter((text) => !/status of 401/.test(text))
+  const expectedTgErrors = consoleErrors.filter((text) => /status of 502/.test(text))
+  const unexpectedErrors = consoleErrors.filter(
+    (text) => !/status of 401/.test(text) && !/status of 502/.test(text)
+  )
   check('浏览器控制台无意外 error 日志', unexpectedErrors.length === 0, unexpectedErrors.join(' | ').slice(0, 200))
   check('控制台 401 仅来自故意输错密码', expectedErrors.length === 1, `count=${expectedErrors.length}`)
+  check('控制台 502 仅来自故意失败的测试通知', expectedTgErrors.length === 1, `count=${expectedTgErrors.length}`)
 }
 
 main().catch((error) => {

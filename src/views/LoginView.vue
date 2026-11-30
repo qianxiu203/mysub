@@ -30,10 +30,10 @@ async function submit() {
 
 <template>
   <div class="flex min-h-screen items-center justify-center px-4">
-    <div class="w-full max-w-sm rounded-2xl border border-line bg-surface p-8 card-shadow">
+    <div class="glass-panel w-full max-w-sm rounded-[1.375rem] p-8">
       <div class="mb-7 text-center">
         <span
-          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand text-lg font-semibold text-white"
+          class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-brand text-lg font-semibold text-on-brand"
         >
           聚
         </span>
