@@ -1,0 +1,30 @@
+{
+  "name": "cf-sub-hub",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Pages + D1 个人节点聚合与全平台订阅分发平台",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "pages:dev": "npm run build && wrangler pages dev dist --port 8788",
+    "db:init": "wrangler d1 execute sub-db --local --file=./migrations/0001_init.sql",
+    "db:init:remote": "wrangler d1 execute sub-db --remote --file=./migrations/0001_init.sql",
+    "verify:api": "node scripts/api-check.mjs",
+    "verify:browser": "node scripts/browser-check.mjs"
+  },
+  "dependencies": {
+    "js-yaml": "^4.1.0",
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.46"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "playwright": "^1.65.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^7.3.8",
+    "wrangler": "^4.169.1"
+  }
+}

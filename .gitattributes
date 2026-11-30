@@ -1,0 +1,11 @@
+# 统一以 LF 存储与检出，避免 Windows / Linux 混用时的换行符抖动。
+* text=auto eol=lf
+
+# 二进制资源不做换行符转换。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.woff binary
+*.woff2 binary

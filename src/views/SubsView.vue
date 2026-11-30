@@ -1,0 +1,258 @@
+<script setup>
+import { inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { api } from '../api/client.js'
+import ToggleSwitch from '../components/ToggleSwitch.vue'
+
+const notify = inject('notify')
+
+const subs = ref([])
+const loading = ref(false)
+const formOpen = ref(false)
+const editing = ref(null)
+const form = ref({ name: '', url: '', user_agent: '' })
+const saving = ref(false)
+const refreshing = ref(0)
+
+function formatBytes(value) {
+  const bytes = Number(value || 0)
+  if (!bytes) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let index = 0
+  let size = bytes
+  while (size >= 1024 && index < units.length - 1) {
+    size /= 1024
+    index += 1
+  }
+  return `${size.toFixed(size >= 100 || index === 0 ? 0 : 1)} ${units[index]}`
+}
+
+function usedRatio(sub) {
+  const total = Number(sub.total || 0)
+  if (!total) return 0
+  const used = Number(sub.upload || 0) + Number(sub.download || 0)
+  return Math.min(100, Math.max(0, (used / total) * 100))
+}
+
+function remainingDays(sub) {
+  const expire = Number(sub.expire || 0)
+  if (!expire) return null
+  return Math.max(0, Math.ceil((expire * 1000 - Date.now()) / 86400000))
+}
+
+function lastSyncText(sub) {
+  const stamp = Number(sub.last_fetch_at || 0)
+  if (!stamp) return '尚未同步'
+  return new Date(stamp * 1000).toLocaleString()
+}
+
+async function load() {
+  loading.value = true
+  try {
+    subs.value = await api.listSubs()
+  } catch (error) {
+    notify(error.message, 'error')
+  } finally {
+    loading.value = false
+  }
+}
+
+function openCreate() {
+  editing.value = null
+  form.value = { name: '', url: '', user_agent: 'clash-verge/v2.0.0' }
+  formOpen.value = true
+}
+
+function openEdit(sub) {
+  editing.value = sub
+  form.value = { name: sub.name, url: sub.url, user_agent: sub.user_agent }
+  formOpen.value = true
+}
+
+async function save() {
+  if (saving.value) return
+  if (!form.value.name.trim() || !form.value.url.trim()) {
+    notify('请填写机场名称与链接', 'error')
+    return
+  }
+  saving.value = true
+  try {
+    if (editing.value) {
+      await api.updateSub(editing.value.id, { ...form.value })
+      notify('机场源已更新', 'success')
+    } else {
+      const result = await api.createSub({ ...form.value })
+      if (result && result.warning) {
+        notify(`机场源已创建，首次拉取失败：${result.warning}`, 'error')
+      } else {
+        notify('机场源已创建并完成首次拉取', 'success')
+      }
+    }
+    formOpen.value = false
+    await load()
+  } catch (error) {
+    notify(error.message, 'error')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function toggle(sub, enabled) {
+  try {
+    await api.updateSub(sub.id, { enabled })
+    await load()
+    notify(enabled ? '机场源已启用' : '机场源已停用', 'success')
+  } catch (error) {
+    notify(error.message, 'error')
+  }
+}
+
+async function refresh(sub) {
+  if (refreshing.value) return
+  refreshing.value = sub.id
+  try {
+    const result = await api.fetchSub(sub.id)
+    const stale = result.stale ? '（使用过期快照）' : ''
+    notify(`「${sub.name}」已刷新：${result.node_count} 个节点${stale}`, 'success')
+    await load()
+  } catch (error) {
+    notify(error.message, 'error')
+  } finally {
+    refreshing.value = 0
+  }
+}
+
+async function remove(sub) {
+  if (!window.confirm(`确认删除机场源「${sub.name}」？关联订阅组中的引用会同步移除。`)) return
+  try {
+    await api.deleteSub(sub.id)
+    await load()
+    notify('机场源已删除', 'success')
+  } catch (error) {
+    notify(error.message, 'error')
+  }
+}
+
+onMounted(load)
+
+function onKeydown(event) {
+  if (event.key === 'Escape' && formOpen.value && !saving.value) formOpen.value = false
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+})
+</script>
+
+<template>
+  <section class="space-y-5">
+    <header class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-xl font-semibold">机场源</h1>
+        <p class="mt-1 text-xs text-muted">登记上游订阅链接，平台会按组并发拉取并缓存结果。</p>
+      </div>
+      <button type="button" class="btn btn-primary" @click="openCreate">添加机场源</button>
+    </header>
+
+    <div v-if="loading" class="rounded-2xl border border-line bg-surface px-5 py-10 text-center text-sm text-muted card-shadow">
+      正在加载机场源…
+    </div>
+
+    <div v-else-if="!subs.length" class="rounded-2xl border border-dashed border-line bg-surface px-5 py-16 text-center card-shadow">
+      <p class="text-sm text-muted">还没有机场源</p>
+      <button type="button" class="btn btn-primary mt-4" @click="openCreate">添加第一个机场源</button>
+    </div>
+
+    <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <article
+        v-for="sub in subs"
+        :key="sub.id"
+        class="flex flex-col rounded-2xl border border-line bg-surface p-5 transition duration-200 hover:-translate-y-0.5 hover:shadow-lg card-shadow"
+      >
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="truncate text-sm font-semibold" :title="sub.name">{{ sub.name }}</h3>
+            <p class="mt-1 text-[11px] text-muted">{{ sub.node_count }} 个节点 · {{ lastSyncText(sub) }}</p>
+          </div>
+          <ToggleSwitch
+            :model-value="Number(sub.enabled) === 1"
+            :label="`启用机场源 ${sub.name}`"
+            @update:model-value="toggle(sub, $event)"
+          />
+        </div>
+
+        <div class="mt-4">
+          <div class="flex items-center justify-between text-[11px] text-muted">
+            <span>已用 {{ formatBytes(Number(sub.upload || 0) + Number(sub.download || 0)) }} / {{ formatBytes(sub.total) }}</span>
+            <span v-if="remainingDays(sub) !== null">剩余 {{ remainingDays(sub) }} 天</span>
+          </div>
+          <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line">
+            <div
+              class="h-full rounded-full transition-all"
+              :class="usedRatio(sub) > 90 ? 'bg-warn' : 'bg-ok'"
+              :style="{ width: `${usedRatio(sub)}%` }"
+            />
+          </div>
+        </div>
+
+        <p
+          v-if="sub.last_error"
+          class="mt-3 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn"
+        >
+          {{ sub.last_error }}
+        </p>
+
+        <div class="mt-auto flex items-center gap-2 border-t border-line pt-4">
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="refreshing === sub.id"
+            @click="refresh(sub)"
+          >
+            {{ refreshing === sub.id ? '刷新中…' : '立即刷新' }}
+          </button>
+          <button type="button" class="btn btn-ghost" @click="openEdit(sub)">编辑</button>
+          <button type="button" class="btn btn-danger ml-auto" @click="remove(sub)">删除</button>
+        </div>
+      </article>
+    </div>
+
+    <div
+      v-if="formOpen"
+      class="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/40 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      @click.self="formOpen = false"
+    >
+      <div class="w-full max-w-lg rounded-t-2xl border border-line bg-surface p-5 sm:rounded-2xl card-shadow">
+        <div class="flex items-center justify-between">
+          <h2 class="text-sm font-semibold">{{ editing ? '编辑机场源' : '添加机场源' }}</h2>
+          <button type="button" class="btn btn-ghost px-2 py-1" @click="formOpen = false">✕</button>
+        </div>
+
+        <div class="mt-4 space-y-3">
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium text-muted">机场名称</span>
+            <input v-model="form.name" class="field" placeholder="例如：主力机场" />
+          </label>
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium text-muted">订阅链接</span>
+            <input v-model="form.url" class="field" placeholder="https://example.com/sub" />
+          </label>
+          <label class="block">
+            <span class="mb-1.5 block text-xs font-medium text-muted">自定义 User-Agent</span>
+            <input v-model="form.user_agent" class="field" placeholder="clash-verge/v2.0.0" />
+          </label>
+        </div>
+
+        <div class="mt-5 flex justify-end gap-2">
+          <button type="button" class="btn btn-ghost" @click="formOpen = false">取消</button>
+          <button type="button" class="btn btn-primary" :disabled="saving" @click="save">
+            {{ saving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+</template>

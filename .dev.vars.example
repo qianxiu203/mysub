@@ -1,0 +1,12 @@
+# 本地开发环境变量示例。复制为 .dev.vars 后按需修改（.dev.vars 不得提交 Git）。
+# 后台管理员密码（必填）
+ADMIN_PASSWORD=change-me
+
+# 后台隐藏入口路径（可选，默认 /admin，生产建议改为随机串）
+ADMIN_PATH=/admin
+
+# Cookie HMAC 签名密钥（可选，留空自动取 SHA-256(ADMIN_PASSWORD + ":cf-sub-hub")）
+AUTH_SECRET=
+
+# 伪装页远程地址（可选，留空返回内置静态页）
+DECOY_HTML_URL=
