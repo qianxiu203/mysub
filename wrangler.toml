@@ -8,4 +8,4 @@ pages_build_output_dir = "dist"
 [[d1_databases]]
 binding = "DB"
 database_name = "sub-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "87f8021c-5178-45dd-b77d-4d45b85a8d17"
