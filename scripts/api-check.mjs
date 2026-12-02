@@ -720,6 +720,84 @@ async function main() {
   await call(`/api/admin/groups/${quanxGroup.body?.data?.id}`, { method: 'DELETE' })
   await new Promise((resolve) => fakeBackend.close(resolve))
 
+  // 28c. 上游对主 UA 返回错误时自动换 UA 兜底
+  const fallbackNodeUri =
+    'vless://33333333-3333-3333-3333-333333333333@fallback.example.com:443?type=ws&security=tls&sni=fallback.example.com#兜底节点'
+  const upstreamHits = []
+  const stubUpstream = http.createServer((req, res) => {
+    const ua = String(req.headers['user-agent'] || '')
+    upstreamHits.push(ua)
+    if (req.url === '/always-bad') {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'SubConverter请求失败', responseBody: 'No nodes were found!' }))
+      return
+    }
+    if (ua.includes('clash')) {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'SubConverter请求失败', responseBody: 'No nodes were found!' }))
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end(Buffer.from(fallbackNodeUri, 'utf8').toString('base64'))
+  })
+  await new Promise((resolve) => stubUpstream.listen(0, '127.0.0.1', resolve))
+  const stubPort = stubUpstream.address().port
+
+  const fallbackSub = await call('/api/admin/subs', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'UA兜底机场',
+      url: `http://127.0.0.1:${stubPort}/sub`,
+      user_agent: 'clash-verge/v2.0.0'
+    })
+  })
+  const fallbackSubData = fallbackSub.body?.data || {}
+  const fallbackSubId = fallbackSubData?.subscription?.id
+  check(
+    '上游对主 UA 返回 400 时自动换 UA 拉取成功',
+    fallbackSub.status === 200 && fallbackSubData?.subscription?.node_count === 1,
+    `status=${fallbackSub.status} nodes=${fallbackSubData?.subscription?.node_count}`
+  )
+  check(
+    '自动切换后的 UA 已写回机场源配置',
+    fallbackSubData?.subscription?.user_agent === 'v2rayN/6.45',
+    fallbackSubData?.subscription?.user_agent || ''
+  )
+  check(
+    '新增响应中给出自动切换提示',
+    /自动改用/.test(fallbackSubData?.notice || ''),
+    fallbackSubData?.notice || ''
+  )
+  check(
+    '兜底请求确实换用了另一个 User-Agent',
+    upstreamHits.length >= 2 && upstreamHits[0].includes('clash') && upstreamHits[1].includes('v2rayN'),
+    upstreamHits.join(' -> ')
+  )
+
+  const brokenSub = await call('/api/admin/subs', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'UA兜底失败机场',
+      url: `http://127.0.0.1:${stubPort}/always-bad`,
+      user_agent: 'clash-verge/v2.0.0'
+    })
+  })
+  const brokenWarning = brokenSub.body?.data?.warning || ''
+  check(
+    '两种 UA 都失败时错误信息带上游原文',
+    /上游原文/.test(brokenWarning) && /No nodes were found!/.test(brokenWarning),
+    brokenWarning.slice(0, 120)
+  )
+  check(
+    '两种 UA 都失败时错误信息列出两次尝试',
+    /第 1 次/.test(brokenWarning) && /第 2 次/.test(brokenWarning),
+    brokenWarning.slice(0, 120)
+  )
+
+  await call(`/api/admin/subs/${fallbackSubId}`, { method: 'DELETE' })
+  await call(`/api/admin/subs/${brokenSub.body?.data?.subscription?.id}`, { method: 'DELETE' })
+  await new Promise((resolve) => stubUpstream.close(resolve))
+
   // 29. Telegram 配置读写与测试通知接口
   await call('/api/admin/settings', {
     method: 'PUT',

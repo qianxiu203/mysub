@@ -1,9 +1,7 @@
 // GET /api/admin/subs 列表 · POST /api/admin/subs 新增机场订阅源
 
-import { syncSubscription } from '../../lib/fetcher.js'
+import { DEFAULT_USER_AGENT, syncSubscription } from '../../lib/fetcher.js'
 import { allRows, fail, ok, readJson, run } from '../../lib/util.js'
-
-const DEFAULT_USER_AGENT = 'clash-verge/v2.0.0'
 
 export async function onRequest(context) {
   const { request, env } = context
@@ -36,14 +34,16 @@ async function createSubscription({ request, env }) {
   const id = Number(result.meta && result.meta.last_row_id)
 
   const row = await env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first()
+  let notice = ''
   if (row) {
     const sync = await syncSubscription(env, row)
     if (!sync.ok) {
       const latest = await env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first()
       return ok({ subscription: latest, warning: sync.error })
     }
+    notice = sync.notice || ''
   }
 
   const latest = await env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first()
-  return ok({ subscription: latest })
+  return ok({ subscription: latest, notice })
 }

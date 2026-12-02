@@ -22,6 +22,7 @@ export async function onRequest(context) {
     subscription: latest,
     node_count: sync.nodes.length,
     stale: sync.stale,
-    warning: sync.warning || ''
+    warning: sync.warning || '',
+    notice: sync.notice || ''
   })
 }

@@ -9,6 +9,7 @@
 ## 核心能力
 
 - **多来源聚合**：机场订阅（远程 URL，可指定 User-Agent）+ 手工单节点（批量粘贴 URI），按订阅组合并输出。
+- **UA 自动兜底**：上游对配置的 User-Agent 返回错误状态码时，自动换 `v2rayN/6.45` 重试一次；成功后把可用的 UA 写回该机场源，后续拉取直接使用。超时与网络异常不重试，避免拖慢订阅响应。
 - **协议解析**：vless、vmess、trojan、ss、hysteria2 / hy2、tuic、anytls 的 URI 解析与反向生成。
 - **上游格式兼容**：Base64 订阅文本、Clash / Mihomo YAML、Sing-Box JSON、逐行 URI，均可导入为节点。
 - **多目标输出**：Clash、Mihomo、Stash、Sing-Box、Surge、Loon、Base64（v2ray）按 UA 自动识别，也可手动指定。

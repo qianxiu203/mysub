@@ -1,7 +1,13 @@
 // GET /sub/:token 订阅组聚合输出流水线。
 // 步骤：组校验 → 目标解析 → 并发拉取 → 异构解析 → 原样合并与重名兜底 → 全平台生成 → 响应头聚合。
 
-import { fetchUpstream, parseSubscriptionUserinfo, sha256Hex } from '../lib/fetcher.js'
+import {
+  DEFAULT_USER_AGENT,
+  fetchUpstream,
+  parseSubscriptionUserinfo,
+  sha256Hex,
+  updateSubscriptionRow
+} from '../lib/fetcher.js'
 import { detectTarget, generate, withSafeNames } from '../lib/generators/index.js'
 import { parseNodeUri, parseUpstreamContent } from '../lib/parser.js'
 import { readSettings } from '../lib/templates.js'
@@ -156,13 +162,21 @@ async function collectNodes(env, group, forceRefresh) {
     subTasks.map(async (task) => {
       const cacheKey = `${task.sub.id}:${await sha256Hex(task.sub.url)}`
       const result = await fetchUpstream(task.sub.url, {
-        userAgent: task.sub.user_agent || 'clash-verge/v2.0.0',
+        userAgent: task.sub.user_agent || DEFAULT_USER_AGENT,
         timeoutMs: UPSTREAM_TIMEOUT_MS,
         ttlSeconds: Number(group.cache_ttl) || 1800,
         cacheKey,
         forceRefresh
       })
       if (!result.ok) return { ok: false, error: result.error || '拉取失败' }
+      // 兜底 UA 生效时把可用 UA 记回机场源，避免后续每次拉取都先失败一次。
+      if (result.fallbackUsed && result.userAgentUsed) {
+        try {
+          await updateSubscriptionRow(env, task.sub.id, { user_agent: result.userAgentUsed })
+        } catch {
+          // 写回失败不影响本次订阅输出。
+        }
+      }
       return {
         ok: true,
         nodes: parseUpstreamContent(result.body, result.contentType),

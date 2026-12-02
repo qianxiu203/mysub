@@ -83,6 +83,8 @@ async function save() {
       const result = await api.createSub({ ...form.value })
       if (result && result.warning) {
         notify(`机场源已创建，首次拉取失败：${result.warning}`, 'error')
+      } else if (result && result.notice) {
+        notify(result.notice, 'success')
       } else {
         notify('机场源已创建并完成首次拉取', 'success')
       }
@@ -112,7 +114,8 @@ async function refresh(sub) {
   try {
     const result = await api.fetchSub(sub.id)
     const stale = result.stale ? '（使用过期快照）' : ''
-    notify(`「${sub.name}」已刷新：${result.node_count} 个节点${stale}`, 'success')
+    const notice = result.notice ? `；${result.notice}` : ''
+    notify(`「${sub.name}」已刷新：${result.node_count} 个节点${stale}${notice}`, 'success')
     await load()
   } catch (error) {
     notify(error.message, 'error')
@@ -176,6 +179,9 @@ onBeforeUnmount(() => {
           <div class="min-w-0">
             <h3 class="truncate text-sm font-semibold" :title="sub.name">{{ sub.name }}</h3>
             <p class="mt-1 text-[11px] text-muted">{{ sub.node_count }} 个节点 · {{ lastSyncText(sub) }}</p>
+            <p class="mt-0.5 truncate text-[11px] text-muted" :title="`User-Agent: ${sub.user_agent}`">
+              User-Agent：{{ sub.user_agent }}
+            </p>
           </div>
           <ToggleSwitch
             :model-value="Number(sub.enabled) === 1"
