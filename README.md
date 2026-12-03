@@ -151,7 +151,7 @@ npm run verify:browser  # 50 项浏览器端到端断言（首次需 npx playwri
 ## 安全说明
 
 - `.dev.vars` 含明文密码，已被 Git 忽略，请勿提交。
-- `wrangler.toml` 中的 `database_id` 为占位值，部署前必须替换。
+- `wrangler.toml` 中的 `database_id` 已绑定线上 D1 库 `sub-db`（`87f8021c-5178-45dd-b77d-4d45b85a8d17`）；换库或新建库时需要同步更新。
 - 订阅 Token 为 32 位随机字符串，重置后旧链接立即失效。
 - 伪装页不含代理、订阅、节点等关键词，避免被索引识别。
 
