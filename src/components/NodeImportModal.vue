@@ -1,6 +1,7 @@
 <script setup>
 import { inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client.js'
+import AppIcon from './AppIcon.vue'
 
 const emit = defineEmits(['close', 'imported'])
 const notify = inject('notify')
@@ -47,7 +48,15 @@ async function submit() {
     >
       <header class="flex items-center justify-between border-b border-line px-5 py-4">
         <h2 class="text-sm font-semibold">批量粘贴导入</h2>
-        <button type="button" class="btn btn-ghost px-2 py-1" @click="emit('close')">✕</button>
+        <button
+          type="button"
+          class="btn btn-ghost px-2 py-1"
+          aria-label="关闭"
+          data-test="node-import-close"
+          @click="emit('close')"
+        >
+          <AppIcon name="close" :size="15" />
+        </button>
       </header>
 
       <div class="scroll-thin flex-1 overflow-y-auto px-5 py-4">

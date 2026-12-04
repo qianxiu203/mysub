@@ -1,11 +1,16 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client.js'
+import AppIcon from '../components/AppIcon.vue'
+import ConfirmModal from '../components/ConfirmModal.vue'
+import PageHeader from '../components/PageHeader.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { EXTERNAL_BACKEND_PRESETS, TEMPLATE_PRESETS, findTemplatePreset } from '../constants/presets.js'
 
 const notify = inject('notify')
 const registerUnsavedGuard = inject('registerUnsavedGuard', null)
+const navigate = inject('navigate', null)
+const setSaveBarVisible = inject('setSaveBarVisible', null)
 
 const loading = ref(false)
 const saving = ref(false)
@@ -15,6 +20,11 @@ const testing = ref(false)
 const testResult = ref(null)
 const showToken = ref(false)
 const openSection = ref('backend')
+const sectionSaving = ref('')
+const restoreTarget = ref(null)
+const discardOpen = ref(false)
+const leaveOpen = ref(false)
+const leaveTarget = ref('')
 
 const settings = ref({
   clash_template: '',
@@ -44,6 +54,35 @@ function snapshotOf(value) {
 
 const dirty = computed(() => Boolean(savedSnapshot.value) && snapshotOf(settings.value) !== savedSnapshot.value)
 
+const sections = [
+  { key: 'backend', title: '默认第三方转换后端', fields: ['default_external_backend'] },
+  { key: 'clash', title: '自定义 Clash 规则模板', field: 'clash_template', fields: ['clash_template'] },
+  {
+    key: 'singbox',
+    title: '自定义 Sing-Box 1.12+ 规则模板',
+    field: 'singbox_template',
+    fields: ['singbox_template']
+  },
+  {
+    key: 'telegram',
+    title: 'Telegram 订阅播报',
+    fields: ['tg_enabled', 'tg_bot_token', 'tg_chat_id', 'tg_notify_invalid']
+  }
+]
+
+const dirtySectionCount = computed(() => sections.filter((section) => sectionDirty(section)).length)
+
+const summary = computed(() => {
+  const parts = [`${sections.length} 项配置`]
+  if (dirtySectionCount.value) parts.push(`${dirtySectionCount.value} 项未保存`)
+  return parts.join(' · ')
+})
+
+const placeholders = {
+  clash: ['{{PROXIES}}', '{{PROXY_NAMES}}', '{{RULES}}'],
+  singbox: ['{{OUTBOUNDS}}', '{{RULES}}', '{{RULE_SET}}', '{{FINAL}}']
+}
+
 const backendPreset = ref('')
 const templatePresets = ref({ clash: '', singbox: '' })
 
@@ -52,6 +91,15 @@ function toBool(value, fallback = false) {
   if (typeof value === 'boolean') return value
   if (typeof value === 'number') return value !== 0
   return ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase())
+}
+
+// 单个分区是否与已保存快照不一致。
+function sectionDirty(section) {
+  if (!savedSnapshot.value) return false
+  const snapshot = JSON.parse(savedSnapshot.value)
+  return section.fields.some(
+    (field) => JSON.stringify(settings.value[field]) !== JSON.stringify(snapshot[field])
+  )
 }
 
 async function load() {
@@ -91,11 +139,64 @@ async function save() {
   }
 }
 
+// 只保存某个分区的字段，其余分区的未保存修改保持原样。
+function normalizeField(field, stored) {
+  if (field === 'tg_enabled') return toBool(stored, false)
+  if (field === 'tg_notify_invalid') return toBool(stored, true)
+  return String(stored ?? '')
+}
+
+async function saveSection(section) {
+  if (sectionSaving.value) return
+  sectionSaving.value = section.key
+  try {
+    const payload = {}
+    for (const field of section.fields) payload[field] = settings.value[field]
+    const stored = await api.saveSettings(payload)
+    const snapshot = JSON.parse(savedSnapshot.value || '{}')
+    for (const field of section.fields) {
+      const value = normalizeField(field, stored ? stored[field] : settings.value[field])
+      settings.value[field] = value
+      snapshot[field] = value
+    }
+    savedSnapshot.value = JSON.stringify(snapshot)
+    notify(`${section.title} 已保存`, 'success')
+  } catch (error) {
+    notify(error.message, 'error')
+  } finally {
+    sectionSaving.value = ''
+  }
+}
+
 // 放弃修改：重新读取服务端配置，丢弃当前未保存的改动。
-async function discard() {
-  if (!window.confirm('放弃当前未保存的修改？')) return
+async function runDiscard() {
+  discardOpen.value = false
   await load()
   notify('已放弃未保存的修改', 'info')
+}
+
+function askRestore(section) {
+  restoreTarget.value = section
+}
+
+function runRestore() {
+  const section = restoreTarget.value
+  restoreTarget.value = null
+  if (!section) return
+  settings.value[section.field] = defaults.value[section.field] || ''
+  notify(`已回填内置默认模板，保存后生效`, 'info')
+}
+
+function requestLeave(next) {
+  leaveTarget.value = next
+  leaveOpen.value = true
+}
+
+function confirmLeave() {
+  const next = leaveTarget.value
+  leaveOpen.value = false
+  leaveTarget.value = ''
+  if (next && navigate) navigate(next)
 }
 
 async function checkBackend() {
@@ -147,21 +248,10 @@ function applyTemplatePreset(key) {
   if (preset) settings.value[key === 'clash' ? 'clash_template' : 'singbox_template'] = preset.value
 }
 
-const sections = [
-  { key: 'backend', title: '默认第三方转换后端' },
-  { key: 'clash', title: '自定义 Clash 规则模板', field: 'clash_template' },
-  { key: 'singbox', title: '自定义 Sing-Box 1.12+ 规则模板', field: 'singbox_template' },
-  { key: 'telegram', title: 'Telegram 订阅播报' }
-]
-
-const placeholders = {
-  clash: ['{{PROXIES}}', '{{PROXY_NAMES}}', '{{RULES}}'],
-  singbox: ['{{OUTBOUNDS}}', '{{RULES}}', '{{RULE_SET}}', '{{FINAL}}']
-}
-
 // 任一配置项发生变化就提示需要保存，保存成功后提示自动消失。
 watch(dirty, (isDirty) => {
-  if (isDirty) notify('设置已修改，请点击「保存设置」提交', 'info')
+  if (setSaveBarVisible) setSaveBarVisible(isDirty)
+  if (isDirty) notify('设置已修改，请保存后生效', 'info')
 })
 
 // 切换到其它页面或刷新窗口时拦截未保存的修改。
@@ -173,9 +263,9 @@ function onBeforeUnload(event) {
 
 const unregisterGuard =
   registerUnsavedGuard &&
-  registerUnsavedGuard(() => {
-    if (!dirty.value) return true
-    return window.confirm('设置尚未保存，离开将丢失当前修改。确定离开吗？')
+  registerUnsavedGuard({
+    canLeave: () => !dirty.value,
+    requestLeave
   })
 
 onMounted(() => {
@@ -186,17 +276,14 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('beforeunload', onBeforeUnload)
   if (unregisterGuard) unregisterGuard()
+  if (setSaveBarVisible) setSaveBarVisible(false)
 })
 </script>
 
 <template>
   <section class="space-y-5">
-    <header class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold">设置</h1>
-        <p class="mt-1 text-xs text-muted">模板留空时使用内置默认配置。</p>
-      </div>
-      <div class="flex items-center gap-2">
+    <PageHeader title="设置" :summary="summary">
+      <template #actions>
         <span
           v-if="dirty"
           class="rounded-full bg-warn-soft px-2.5 py-1 text-[11px] font-medium text-warn"
@@ -214,8 +301,8 @@ onBeforeUnmount(() => {
         >
           {{ saving ? '保存中…' : '保存设置' }}
         </button>
-      </div>
-    </header>
+      </template>
+    </PageHeader>
 
     <div v-if="loading" class="glass-panel rounded-[1.375rem] px-5 py-10 text-center text-sm text-muted">
       正在加载设置…
@@ -229,14 +316,47 @@ onBeforeUnmount(() => {
       >
         <button
           type="button"
-          class="flex w-full items-center justify-between px-5 py-4 text-left text-sm font-medium"
+          class="flex w-full items-center justify-between gap-3 px-5 py-4 text-left text-sm font-medium"
           @click="openSection = openSection === section.key ? '' : section.key"
         >
-          <span>{{ section.title }}</span>
-          <span class="text-muted">{{ openSection === section.key ? '收起' : '展开' }}</span>
+          <span class="flex items-center gap-2">
+            {{ section.title }}
+            <span
+              v-if="sectionDirty(section)"
+              class="h-1.5 w-1.5 rounded-full bg-warn"
+              :title="`${section.title} 有未保存的修改`"
+              data-test="section-dirty-dot"
+            />
+          </span>
+          <span class="flex shrink-0 items-center gap-2 text-xs text-muted">
+            <span v-if="sectionDirty(section)" class="text-warn">未保存</span>
+            {{ openSection === section.key ? '收起' : '展开' }}
+            <AppIcon
+              name="chevronDown"
+              :size="15"
+              class="transition-transform duration-200"
+              :class="openSection === section.key ? 'rotate-180' : ''"
+            />
+          </span>
         </button>
 
         <div v-if="openSection === section.key" class="border-t border-line px-5 py-4">
+          <div
+            v-if="sectionDirty(section)"
+            class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warn/30 bg-warn-soft px-3 py-2"
+          >
+            <span class="text-[11px] text-warn">本段有未保存的修改</span>
+            <button
+              type="button"
+              class="btn btn-ghost px-2 py-1 text-xs"
+              data-test="save-section"
+              :disabled="!!sectionSaving"
+              @click="saveSection(section)"
+            >
+              {{ sectionSaving === section.key ? '保存中…' : '保存本段' }}
+            </button>
+          </div>
+
           <template v-if="section.key === 'backend'">
             <label class="block">
               <span class="mb-1.5 block text-xs font-medium text-muted">后端地址</span>
@@ -349,7 +469,7 @@ onBeforeUnmount(() => {
               <div class="flex items-center gap-2">
                 <select
                   v-model="templatePresets[section.key]"
-                  class="field w-auto py-1 text-xs"
+                  class="field field-compact"
                   :data-test="`template-preset-${section.key}`"
                   @change="applyTemplatePreset(section.key)"
                 >
@@ -361,7 +481,8 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   class="btn btn-ghost px-2 py-1 text-xs"
-                  @click="settings[section.field] = defaults[section.field] || ''"
+                  data-test="restore-default"
+                  @click="askRestore(section)"
                 >
                   恢复内置默认
                 </button>
@@ -397,7 +518,7 @@ onBeforeUnmount(() => {
         data-test="save-prompt"
       >
         <span class="text-xs font-medium text-warn">设置已修改，尚未保存</span>
-        <button type="button" class="btn btn-ghost text-xs" data-test="discard-changes" @click="discard">
+        <button type="button" class="btn btn-ghost text-xs" data-test="discard-changes" @click="discardOpen = true">
           放弃修改
         </button>
         <button
@@ -411,5 +532,35 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
+
+    <ConfirmModal
+      :open="discardOpen"
+      title="放弃未保存的修改"
+      message="当前修改尚未保存，放弃后将从服务器重新读取配置。"
+      :detail="['该操作不可撤销']"
+      confirm-text="放弃修改"
+      @cancel="discardOpen = false"
+      @confirm="runDiscard"
+    />
+
+    <ConfirmModal
+      :open="leaveOpen"
+      title="设置尚未保存"
+      message="离开当前页面会丢失尚未保存的修改。"
+      :detail="['可以先返回设置页保存，或确认放弃修改直接离开']"
+      confirm-text="放弃修改并离开"
+      @cancel="leaveOpen = false"
+      @confirm="confirmLeave"
+    />
+
+    <ConfirmModal
+      :open="!!restoreTarget"
+      title="恢复内置默认模板"
+      :message="`「${restoreTarget?.title}」的内容会被内置默认模板覆盖，保存后生效。`"
+      confirm-text="回填默认模板"
+      tone="primary"
+      @cancel="restoreTarget = null"
+      @confirm="runRestore"
+    />
   </section>
 </template>

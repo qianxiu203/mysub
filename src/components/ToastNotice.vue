@@ -1,6 +1,8 @@
 <script setup>
 defineProps({
-  toasts: { type: Array, default: () => [] }
+  toasts: { type: Array, default: () => [] },
+  // 底部保存条出现时抬高提示位置，避免两者叠在一起。
+  raised: { type: Boolean, default: false }
 })
 
 const styles = {
@@ -11,7 +13,10 @@ const styles = {
 </script>
 
 <template>
-  <div class="pointer-events-none fixed bottom-5 right-5 z-50 flex w-[min(22rem,calc(100vw-2.5rem))] flex-col gap-2">
+  <div
+    class="pointer-events-none fixed right-3 z-50 flex w-[min(22rem,calc(100vw-1.5rem))] flex-col gap-2 sm:right-5"
+    :class="raised ? 'bottom-24' : 'bottom-5'"
+  >
     <TransitionGroup name="toast">
       <div
         v-for="toast in toasts"

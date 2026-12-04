@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client.js'
+import AppIcon from './AppIcon.vue'
 import { EXTERNAL_BACKEND_PRESETS, EXTERNAL_RULE_PRESETS } from '../constants/presets.js'
 
 const props = defineProps({
@@ -174,7 +175,15 @@ async function save() {
     >
       <header class="flex items-center justify-between border-b border-line px-5 py-4">
         <h2 class="text-sm font-semibold">{{ isEdit ? '编辑订阅组' : '新建订阅组' }}</h2>
-        <button type="button" class="btn btn-ghost px-2 py-1" @click="emit('close')">✕</button>
+        <button
+          type="button"
+          class="btn btn-ghost px-2 py-1"
+          aria-label="关闭"
+          data-test="group-editor-close"
+          @click="emit('close')"
+        >
+          <AppIcon name="close" :size="15" />
+        </button>
       </header>
 
       <div class="scroll-thin flex-1 overflow-y-auto px-5 py-4">
@@ -271,7 +280,6 @@ async function save() {
               >
                 <input
                   type="checkbox"
-                  class="h-4 w-4 accent-sky-500"
                   :checked="isSelected('sub', item.id)"
                   @change="isSelected('sub', item.id) ? removeItem(selected.findIndex((entry) => entry.item_type === 'sub' && entry.item_id === item.id)) : addItem('sub', item)"
                 />
@@ -296,7 +304,6 @@ async function save() {
               >
                 <input
                   type="checkbox"
-                  class="h-4 w-4 accent-sky-500"
                   :checked="isSelected('node', item.id)"
                   @change="isSelected('node', item.id) ? removeItem(selected.findIndex((entry) => entry.item_type === 'node' && entry.item_id === item.id)) : addItem('node', item)"
                 />
@@ -327,19 +334,32 @@ async function save() {
                 </span>
                 <span class="truncate">{{ item.name }}</span>
                 <div class="ml-auto flex shrink-0 items-center gap-1">
-                  <button type="button" class="btn btn-ghost px-2 py-0.5 text-xs" :disabled="index === 0" @click="moveItem(index, -1)">
-                    ↑
+                  <button
+                    type="button"
+                    class="btn btn-ghost px-2 py-0.5"
+                    :disabled="index === 0"
+                    aria-label="上移"
+                    @click="moveItem(index, -1)"
+                  >
+                    <AppIcon name="arrowUp" :size="14" />
                   </button>
                   <button
                     type="button"
-                    class="btn btn-ghost px-2 py-0.5 text-xs"
+                    class="btn btn-ghost px-2 py-0.5"
                     :disabled="index === selected.length - 1"
+                    aria-label="下移"
                     @click="moveItem(index, 1)"
                   >
-                    ↓
+                    <AppIcon name="arrowDown" :size="14" />
                   </button>
-                  <button type="button" class="btn btn-danger px-2 py-0.5 text-xs" @click="removeItem(index)">
-                    移除
+                  <button
+                    type="button"
+                    class="btn btn-danger px-2 py-0.5"
+                    aria-label="移除"
+                    data-test="remove-group-item"
+                    @click="removeItem(index)"
+                  >
+                    <AppIcon name="trash" :size="14" />
                   </button>
                 </div>
               </li>

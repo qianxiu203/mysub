@@ -1,6 +1,10 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client.js'
+import AppIcon from '../components/AppIcon.vue'
+import ConfirmModal from '../components/ConfirmModal.vue'
+import PageHeader from '../components/PageHeader.vue'
+import SearchField from '../components/SearchField.vue'
 import SelectionToolbar from '../components/SelectionToolbar.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 
@@ -15,8 +19,26 @@ const saving = ref(false)
 const refreshing = ref(0)
 const selectedIds = ref([])
 const batchDeleting = ref(false)
+const keyword = ref('')
+const pending = ref(null)
 
 const selectedCount = computed(() => selectedIds.value.length)
+
+const summary = computed(() => {
+  const nodes = subs.value.reduce((sum, sub) => sum + Number(sub.node_count || 0), 0)
+  const stopped = subs.value.filter((sub) => Number(sub.enabled) !== 1).length
+  return `${subs.value.length} 个机场源 · 共 ${nodes} 个节点 · ${stopped} 个已停用`
+})
+
+const filteredSubs = computed(() => {
+  const query = keyword.value.trim().toLowerCase()
+  if (!query) return subs.value
+  return subs.value.filter(
+    (sub) =>
+      String(sub.name || '').toLowerCase().includes(query) ||
+      String(sub.url || '').toLowerCase().includes(query)
+  )
+})
 
 function formatBytes(value) {
   const bytes = Number(value || 0)
@@ -131,14 +153,40 @@ async function refresh(sub) {
   }
 }
 
-async function remove(sub) {
-  if (!window.confirm(`确认删除机场源「${sub.name}」？关联订阅组中的引用会同步移除。`)) return
+function askRemove(sub) {
+  pending.value = { type: 'single', sub }
+}
+
+function askBatchRemove() {
+  if (!selectedIds.value.length) return
+  pending.value = { type: 'batch' }
+}
+
+function closeConfirm() {
+  pending.value = null
+}
+
+async function runConfirm() {
+  const action = pending.value
+  if (!action) return
+  pending.value = null
   try {
-    await api.deleteSub(sub.id)
+    if (action.type === 'batch') {
+      const ids = [...selectedIds.value]
+      batchDeleting.value = true
+      const result = await api.batchDeleteSubs(ids)
+      clearSelection()
+      await load()
+      notify(`已删除 ${result.deleted} 个机场源`, 'success')
+      return
+    }
+    await api.deleteSub(action.sub.id)
     await load()
     notify('机场源已删除', 'success')
   } catch (error) {
     notify(error.message, 'error')
+  } finally {
+    batchDeleting.value = false
   }
 }
 
@@ -154,28 +202,11 @@ function toggleSelect(id, checked) {
 }
 
 function toggleAll(checked) {
-  selectedIds.value = checked ? subs.value.map((sub) => sub.id) : []
+  selectedIds.value = checked ? filteredSubs.value.map((sub) => sub.id) : []
 }
 
 function clearSelection() {
   selectedIds.value = []
-}
-
-async function batchRemove() {
-  const ids = [...selectedIds.value]
-  if (!ids.length) return
-  if (!window.confirm(`确认删除选中的 ${ids.length} 个机场源？关联订阅组中的引用会同步移除。`)) return
-  batchDeleting.value = true
-  try {
-    const result = await api.batchDeleteSubs(ids)
-    clearSelection()
-    await load()
-    notify(`已删除 ${result.deleted} 个机场源`, 'success')
-  } catch (error) {
-    notify(error.message, 'error')
-  } finally {
-    batchDeleting.value = false
-  }
 }
 
 onMounted(load)
@@ -195,13 +226,14 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="space-y-5">
-    <header class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-semibold">机场源</h1>
-        <p class="mt-1 text-xs text-muted">登记上游订阅链接，平台会按组并发拉取并缓存结果。</p>
-      </div>
-      <button type="button" class="btn btn-primary" @click="openCreate">添加机场源</button>
-    </header>
+    <PageHeader title="机场源" :summary="summary">
+      <template #actions>
+        <button type="button" class="btn btn-primary" @click="openCreate">
+          <AppIcon name="plus" :size="15" />
+          添加机场源
+        </button>
+      </template>
+    </PageHeader>
 
     <div v-if="loading" class="glass-panel rounded-[1.375rem] px-5 py-10 text-center text-sm text-muted">
       正在加载机场源…
@@ -213,18 +245,24 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-else class="space-y-4">
+      <SearchField v-model="keyword" placeholder="搜索机场源名称或链接" />
+
       <SelectionToolbar
-        :total="subs.length"
+        :total="filteredSubs.length"
         :selected="selectedCount"
         :busy="batchDeleting"
         @toggle-all="toggleAll"
         @clear="clearSelection"
-        @batch-delete="batchRemove"
+        @batch-delete="askBatchRemove"
       />
 
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <div v-if="!filteredSubs.length" class="glass-panel glass-panel-dashed rounded-[1.375rem] px-5 py-10 text-center">
+        <p class="text-sm text-muted">没有匹配「{{ keyword }}」的机场源</p>
+      </div>
+
+      <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         <article
-          v-for="sub in subs"
+          v-for="sub in filteredSubs"
           :key="sub.id"
           class="glass-panel flex flex-col rounded-[1.375rem] p-5 transition duration-200 hover:-translate-y-0.5"
         >
@@ -232,17 +270,19 @@ onBeforeUnmount(() => {
             <div class="flex min-w-0 gap-3">
               <input
                 type="checkbox"
-                class="mt-1 shrink-0 cursor-pointer"
+                class="mt-1 cursor-pointer"
                 data-test="select-sub"
                 :aria-label="`选择机场源 ${sub.name}`"
                 :checked="isSelected(sub.id)"
                 @change="toggleSelect(sub.id, $event.target.checked)"
               />
               <div class="min-w-0">
-                <h3 class="truncate text-sm font-semibold" :title="sub.name">{{ sub.name }}</h3>
-                <p class="mt-1 text-[11px] text-muted">{{ sub.node_count }} 个节点 · {{ lastSyncText(sub) }}</p>
-                <p class="mt-0.5 truncate text-[11px] text-muted" :title="`User-Agent: ${sub.user_agent}`">
-                  User-Agent：{{ sub.user_agent }}
+                <h3 class="truncate text-base font-semibold" :title="sub.name">{{ sub.name }}</h3>
+                <p class="mt-1 text-xs text-muted tabular-nums">
+                  {{ sub.node_count }} 个节点 · {{ remainingDays(sub) === null ? '长期有效' : `剩余 ${remainingDays(sub)} 天` }}
+                </p>
+                <p class="mt-0.5 truncate text-[11px] text-muted" :title="`上次同步：${lastSyncText(sub)}`">
+                  上次同步 {{ lastSyncText(sub) }}
                 </p>
               </div>
             </div>
@@ -254,7 +294,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="mt-4">
-            <div class="flex items-center justify-between text-[11px] text-muted">
+            <div class="flex items-center justify-between text-[11px] text-muted tabular-nums">
               <span>已用 {{ formatBytes(Number(sub.upload || 0) + Number(sub.download || 0)) }} / {{ formatBytes(sub.total) }}</span>
               <span v-if="remainingDays(sub) !== null">剩余 {{ remainingDays(sub) }} 天</span>
             </div>
@@ -269,7 +309,8 @@ onBeforeUnmount(() => {
 
           <p
             v-if="sub.last_error"
-            class="mt-3 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn"
+            class="mt-3 line-clamp-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn"
+            :title="sub.last_error"
           >
             {{ sub.last_error }}
           </p>
@@ -277,14 +318,26 @@ onBeforeUnmount(() => {
           <div class="mt-auto flex items-center gap-2 border-t border-line pt-4">
             <button
               type="button"
-              class="btn btn-primary"
+              class="btn btn-ghost px-2"
               :disabled="refreshing === sub.id"
+              :title="refreshing === sub.id ? '刷新中…' : '立即刷新'"
+              :aria-label="`立即刷新 ${sub.name}`"
               @click="refresh(sub)"
             >
-              {{ refreshing === sub.id ? '刷新中…' : '立即刷新' }}
+              <AppIcon name="refresh" :size="15" />
             </button>
-            <button type="button" class="btn btn-ghost" @click="openEdit(sub)">编辑</button>
-            <button type="button" class="btn btn-danger ml-auto" @click="remove(sub)">删除</button>
+            <button type="button" class="btn btn-ghost px-2" :title="`编辑 ${sub.name}`" :aria-label="`编辑 ${sub.name}`" @click="openEdit(sub)">
+              <AppIcon name="edit" :size="15" />
+            </button>
+            <button
+              type="button"
+              class="btn btn-ghost px-2 text-warn"
+              :title="`删除 ${sub.name}`"
+              :aria-label="`删除 ${sub.name}`"
+              @click="askRemove(sub)"
+            >
+              <AppIcon name="trash" :size="15" />
+            </button>
           </div>
         </article>
       </div>
@@ -298,7 +351,9 @@ onBeforeUnmount(() => {
       <div class="glass-panel-strong w-full max-w-lg rounded-t-[1.375rem] p-5 sm:rounded-[1.375rem]">
         <div class="flex items-center justify-between">
           <h2 class="text-sm font-semibold">{{ editing ? '编辑机场源' : '添加机场源' }}</h2>
-          <button type="button" class="btn btn-ghost px-2 py-1" @click="formOpen = false">✕</button>
+          <button type="button" class="btn btn-ghost px-2 py-1" aria-label="关闭" @click="formOpen = false">
+            <AppIcon name="close" :size="15" />
+          </button>
         </div>
 
         <div class="mt-4 space-y-3">
@@ -324,5 +379,20 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <ConfirmModal
+      :open="!!pending"
+      :title="pending?.type === 'batch' ? '批量删除机场源' : '删除机场源'"
+      :message="
+        pending?.type === 'batch'
+          ? `确认删除选中的 ${selectedCount} 个机场源？关联订阅组中的引用会同步移除。`
+          : `确认删除机场源「${pending?.sub?.name}」？关联订阅组中的引用会同步移除。`
+      "
+      :detail="pending?.type === 'batch' ? ['订阅组内的引用会一并移除', '该操作不可撤销'] : []"
+      :require-text="pending?.type === 'single' ? pending?.sub?.name : ''"
+      confirm-text="删除"
+      @cancel="closeConfirm"
+      @confirm="runConfirm"
+    />
   </section>
 </template>

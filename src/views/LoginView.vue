@@ -37,8 +37,8 @@ async function submit() {
         >
           聚
         </span>
-        <h1 class="text-lg font-semibold">订阅聚合控制台</h1>
-        <p class="mt-1 text-xs text-muted">请输入管理密码以继续</p>
+        <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">订阅聚合控制台</h1>
+        <p class="mt-1.5 text-xs text-muted">请输入管理密码以继续</p>
       </div>
 
       <form class="space-y-4" @submit.prevent="submit">

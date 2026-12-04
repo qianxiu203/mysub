@@ -14,6 +14,7 @@ const ready = ref(false)
 const view = ref('groups')
 const dark = ref(localStorage.getItem('cfsub-theme') === 'dark')
 const toasts = ref([])
+const saveBarVisible = ref(false)
 let toastSeq = 0
 
 const views = {
@@ -23,7 +24,7 @@ const views = {
   settings: SettingsView
 }
 
-// 视图可注册「离开前检查」函数：返回 false 表示拦截本次切换。
+// 视图可注册「离开前检查」对象：canLeave 返回 false 时交由 requestLeave 处理。
 const unsavedGuard = ref(null)
 
 provide('registerUnsavedGuard', (guard) => {
@@ -33,12 +34,28 @@ provide('registerUnsavedGuard', (guard) => {
   }
 })
 
+function switchView(next) {
+  if (!views[next]) return
+  view.value = next
+  unsavedGuard.value = null
+}
+
 function requestView(next) {
   if (next === view.value) return
   const guard = unsavedGuard.value
-  if (guard && !guard()) return
-  view.value = next
+  if (guard && typeof guard.canLeave === 'function' && !guard.canLeave()) {
+    if (typeof guard.requestLeave === 'function') guard.requestLeave(next)
+    return
+  }
+  switchView(next)
 }
+
+// 设置页确认放弃修改后调用，直接完成跳转。
+provide('navigate', (next) => switchView(next))
+// 设置页出现未保存修改时通知外层抬高提示条，避开底部保存条。
+provide('setSaveBarVisible', (visible) => {
+  saveBarVisible.value = Boolean(visible)
+})
 
 function applyTheme() {
   document.documentElement.classList.toggle('dark', dark.value)
@@ -116,11 +133,11 @@ onMounted(() => {
         @toggle-theme="toggleTheme"
         @logout="handleLogout"
       />
-      <main class="mx-auto w-full max-w-6xl px-4 pb-16 pt-32 sm:px-6 sm:pt-24">
+      <main class="mx-auto w-full max-w-6xl px-4 pb-16 pt-20 sm:px-6 sm:pt-24">
         <component :is="views[view]" />
       </main>
     </template>
 
-    <ToastNotice :toasts="toasts" />
+    <ToastNotice :toasts="toasts" :raised="saveBarVisible" />
   </div>
 </template>

@@ -86,14 +86,8 @@ async function run(browser) {
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   })
   page.on('pageerror', (err) => pageErrors.push(err.message))
-  // 删除、重置 Token 等操作使用原生确认框，统一接受以走完真实流程；
-  // 未保存设置的离开确认需要单独验证拒绝分支，用 dialogMode 切换。
-  let dialogMode = 'accept'
+  // 删除、重置 Token 等操作统一走页面自绘的确认弹窗，这里只兜底拦截意外的原生弹窗。
   page.on('dialog', async (dialog) => {
-    if (dialogMode === 'dismiss') {
-      await dialog.dismiss()
-      return
-    }
     await dialog.accept()
   })
 
@@ -121,6 +115,15 @@ async function run(browser) {
   await page.waitForSelector('header nav button', { timeout: 10000 })
   await page.waitForTimeout(600)
   check('登录后进入订阅组页', (await page.locator('h1', { hasText: '订阅组' }).count()) > 0)
+  const desktopHeader = await page.locator('header.fixed').boundingBox()
+  const desktopTitleBox = await page.locator('main h1').first().boundingBox()
+  check(
+    '桌面端首屏内容不被导航遮挡',
+    desktopTitleBox && desktopHeader && desktopTitleBox.y >= desktopHeader.height,
+    desktopTitleBox
+      ? `titleTop=${Math.round(desktopTitleBox.y)} headerH=${Math.round(desktopHeader.height)}`
+      : 'no box'
+  )
 
   // --- 刷新保持登录态 ---
   await page.reload({ waitUntil: 'networkidle' })
@@ -146,6 +149,30 @@ async function run(browser) {
   check('导入后提示成功与跳过条数', /导入完成/.test(await page.locator('body').innerText()))
   await shot(page, '05-nodes')
 
+  // --- 单节点搜索与协议筛选 ---
+  check('单节点页提供搜索框', (await page.locator('[data-test="search-input"]').count()) > 0)
+  await page.locator('[data-test="search-input"]').fill('SS节点')
+  await page.waitForTimeout(400)
+  const searchedNodes = await page.locator('main').innerText()
+  check(
+    '单节点搜索按名称过滤',
+    searchedNodes.includes('SS节点') && !searchedNodes.includes('重名'),
+    searchedNodes.replace(/\n/g, ' ').slice(0, 80)
+  )
+  await page.locator('[data-test="search-input"]').fill('')
+  await page.waitForTimeout(400)
+  await page.locator('[data-test="protocol-trojan"]').click()
+  await page.waitForTimeout(400)
+  const trojanNodes = await page.locator('main').innerText()
+  check(
+    '单节点协议筛选只保留对应协议',
+    /trojan/i.test(trojanNodes) && !trojanNodes.includes('SS节点'),
+    trojanNodes.replace(/\n/g, ' ').slice(0, 80)
+  )
+  await page.locator('[data-test="protocol-all"]').click()
+  await page.waitForTimeout(400)
+  check('单节点协议筛选可恢复全部', (await page.locator('[data-test="select-node"]').count()) === 4)
+
   // 记录本轮导入的节点，脚本结束时清理，保证浏览器验收可重复运行。
   const importedNodeIds = await page.request
     .get(`${BASE}/api/admin/nodes`)
@@ -154,7 +181,7 @@ async function run(browser) {
   check('导入后节点池可回读', importedNodeIds.length === 4, `count=${importedNodeIds.length}`)
 
   // --- 编辑单个节点 ---
-  await page.locator('main button:has-text("编辑")').first().click()
+  await page.locator('[data-test="edit-node"]').first().click()
   await page.waitForSelector('h2:has-text("编辑单节点")', { timeout: 5000 })
   const nameInput = page.locator('.fixed.inset-0 input.field:not([type])').first()
   await nameInput.fill('重命名节点')
@@ -187,6 +214,8 @@ async function run(browser) {
   await page.locator('[data-test="select-node"]').nth(1).check()
   await page.waitForTimeout(300)
   await page.locator('[data-test="batch-delete"]').click()
+  await page.waitForSelector('[data-test="confirm-modal"]', { timeout: 5000 })
+  await page.locator('[data-test="confirm-modal-ok"]').click()
   await page.waitForTimeout(1800)
   const nodesAfterBatch = await page.locator('main').innerText()
   check(
@@ -252,8 +281,22 @@ async function run(browser) {
   check('订阅组卡片显示源统计', /含 \d+ 个机场 · \d+ 个单节点/.test(groupsBody))
   await shot(page, '10-groups-created')
 
+  // --- 订阅组搜索 ---
+  await page.locator('[data-test="search-input"]').fill('浏览器验收组')
+  await page.waitForTimeout(400)
+  const searchedGroups = await page.locator('main').innerText()
+  check('订阅组搜索按名称过滤', searchedGroups.includes('浏览器验收组'), searchedGroups.replace(/\n/g, ' ').slice(0, 80))
+  await page.locator('[data-test="search-input"]').fill('不存在的订阅组')
+  await page.waitForTimeout(400)
+  check(
+    '订阅组搜索无结果时给出空态提示',
+    /没有匹配/.test(await page.locator('main').innerText())
+  )
+  await page.locator('[data-test="search-input"]').fill('')
+  await page.waitForTimeout(400)
+
   // --- 高级选项展开与转换引擎切换 ---
-  await page.locator('main button:has-text("⋯")').first().click()
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
   await page.waitForTimeout(400)
   await page.locator('main button:has-text("编辑订阅组")').click()
   await page.waitForTimeout(600)
@@ -333,6 +376,8 @@ async function run(browser) {
   const subSelectionCount = await page.locator('[data-test="selection-count"]').innerText()
   check('机场源多选后显示已选数量', /已选 2 \//.test(subSelectionCount), subSelectionCount)
   await page.locator('[data-test="batch-delete"]').click()
+  await page.waitForSelector('[data-test="confirm-modal"]', { timeout: 5000 })
+  await page.locator('[data-test="confirm-modal-ok"]').click()
   await page.waitForTimeout(2000)
   const subsAfterBatch = await page.locator('main').innerText()
   check(
@@ -366,10 +411,14 @@ async function run(browser) {
   const copyBody = await page.locator('body').innerText()
   check('复制链接给出反馈提示', /已复制|复制成功/.test(copyBody))
   await shot(page, '11-groups-after-copy')
-  check('卡片提供导入 Clash 入口', (await page.locator('main button:has-text("导入 Clash")').count()) > 0)
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
+  await page.waitForTimeout(400)
+  check('操作菜单提供导入 Clash 入口', (await page.locator('[data-test="import-clash"]').count()) > 0)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(300)
 
   // --- 二维码 ---
-  await page.locator('main button:has-text("二维码")').first().click()
+  await page.locator('[data-test="qr-button"]').first().click()
   await page.waitForTimeout(1200)
   const qrImg = await page.locator('img[src^="data:image/png;base64"]').count()
   check('二维码弹窗渲染出二维码图片', qrImg > 0, `imgs=${qrImg}`)
@@ -393,9 +442,11 @@ async function run(browser) {
   await page.waitForTimeout(400)
   const oldLink = await copyLink(page)
   const oldToken = tokenOf(oldLink)
-  await page.locator('main button:has-text("⋯")').first().click()
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
   await page.waitForTimeout(400)
   await page.locator('main button:has-text("重置 Token")').click()
+  await page.waitForSelector('[data-test="confirm-modal"]', { timeout: 5000 })
+  await page.locator('[data-test="confirm-modal-ok"]').click()
   await page.waitForTimeout(1500)
   const newLink = await copyLink(page)
   const newToken = tokenOf(newLink)
@@ -444,15 +495,17 @@ async function run(browser) {
   check('保存条提示包含未保存说明', /尚未保存/.test(savePromptText), savePromptText.replace(/\n/g, ' ').slice(0, 40))
 
   // 未保存时切换页面应弹出确认框；取消后仍停留在设置页。
-  dialogMode = 'dismiss'
   await page.click('header nav button:has-text("订阅组")')
   await page.waitForTimeout(900)
+  check('未保存时切换页面弹出确认弹窗', (await page.locator('[data-test="confirm-modal"]').count()) > 0)
   check(
     '未保存时切换页面被拦截',
     (await page.locator('h1', { hasText: '设置' }).count()) > 0,
     (await page.locator('main h1').innerText()).trim()
   )
-  dialogMode = 'accept'
+  await page.locator('[data-test="confirm-modal-cancel"]').click()
+  await page.waitForTimeout(500)
+  check('取消离开后仍停留在设置页', (await page.locator('h1', { hasText: '设置' }).count()) > 0)
 
   // 通过底部保存条提交，保存后提示消失。
   await page.locator('[data-test="save-prompt-button"]').click()
@@ -460,6 +513,17 @@ async function run(browser) {
   check('保存成功后未保存标记消失', (await page.locator('[data-test="dirty-badge"]').count()) === 0)
   check('保存成功后底部保存条消失', (await page.locator('[data-test="save-prompt"]').count()) === 0)
   await shot(page, '14b-settings-saved')
+
+  // --- 分区保存：只提交改动所在的那一段 ---
+  await openSection(page, 'Clash')
+  await page.locator('[data-test="template-preset-clash"]').selectOption('clash')
+  await page.waitForTimeout(400)
+  check('分区改动后对应分区出现脏标记', (await page.locator('[data-test="section-dirty-dot"]').count()) > 0)
+  await page.locator('[data-test="save-section"]').click()
+  await page.waitForTimeout(1500)
+  check('分区保存后分区脏标记消失', (await page.locator('[data-test="section-dirty-dot"]').count()) === 0)
+  check('分区保存后全局未保存标记消失', (await page.locator('[data-test="dirty-badge"]').count()) === 0)
+  await shot(page, '14c-settings-section-saved')
 
   // 展开 Clash 模板段并保存
   await openSection(page, 'Clash')
@@ -515,6 +579,8 @@ async function run(browser) {
 
   // 恢复内置默认
   await page.locator('main article button:has-text("恢复内置默认")').first().click()
+  await page.waitForSelector('[data-test="confirm-modal"]', { timeout: 5000 })
+  await page.locator('[data-test="confirm-modal-ok"]').click()
   await page.waitForTimeout(700)
   const restored = await page.locator('main article textarea').first().inputValue()
   check('恢复内置默认回填默认模板', restored.includes('{{PROXIES}}'), restored.replace(/\n/g, ' ').slice(0, 50))
@@ -596,6 +662,20 @@ async function run(browser) {
   check('移动端登录态保持并渲染订阅组', mobileGroups.includes('浏览器验收组') || mobileGroups.includes('订阅组'))
   const overflow = await mobilePage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   check('移动端订阅组页无横向溢出', overflow <= 2, `overflow=${overflow}px`)
+  const mobileHeader = await mobilePage.locator('header.fixed').boundingBox()
+  check(
+    '移动端导航栏保持单行高度',
+    mobileHeader && mobileHeader.height <= 80,
+    mobileHeader ? `h=${Math.round(mobileHeader.height)}` : 'no box'
+  )
+  const mobileTitleBox = await mobilePage.locator('main h1').first().boundingBox()
+  check(
+    '移动端首屏内容不被导航遮挡',
+    mobileTitleBox && mobileHeader && mobileTitleBox.y >= mobileHeader.height,
+    mobileTitleBox
+      ? `titleTop=${Math.round(mobileTitleBox.y)} headerH=${Math.round(mobileHeader.height)}`
+      : 'no box'
+  )
   await shot(mobilePage, '17-mobile-groups')
   await mobilePage.click('header nav button:has-text("单节点")')
   await mobilePage.waitForTimeout(900)
@@ -638,9 +718,12 @@ async function run(browser) {
   // --- 删除订阅组 ---
   await page.click('header nav button:has-text("订阅组")')
   await page.waitForTimeout(900)
-  await page.locator('main button:has-text("⋯")').first().click()
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
   await page.waitForTimeout(400)
   await page.locator('main button:has-text("删除订阅组")').click()
+  await page.waitForSelector('[data-test="confirm-modal"]', { timeout: 5000 })
+  await page.locator('[data-test="confirm-modal-input"]').fill('浏览器验收组')
+  await page.locator('[data-test="confirm-modal-ok"]').click()
   await page.waitForTimeout(1500)
   const afterDelete = await page.locator('main').innerText()
   check('删除订阅组后卡片消失', !afterDelete.includes('浏览器验收组'), afterDelete.replace(/\n/g, ' ').slice(0, 60))

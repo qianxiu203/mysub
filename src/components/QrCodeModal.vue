@@ -1,6 +1,7 @@
 <script setup>
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import QRCode from 'qrcode'
+import AppIcon from './AppIcon.vue'
 
 const props = defineProps({
   link: { type: String, required: true },
@@ -50,7 +51,15 @@ watch(() => props.link, render)
     <div class="glass-panel-strong w-full max-w-sm rounded-[1.375rem] p-5 text-center">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-semibold">{{ title }}</h2>
-        <button type="button" class="btn btn-ghost px-2 py-1" @click="emit('close')">✕</button>
+        <button
+          type="button"
+          class="btn btn-ghost px-2 py-1"
+          aria-label="关闭"
+          data-test="qr-close"
+          @click="emit('close')"
+        >
+          <AppIcon name="close" :size="15" />
+        </button>
       </div>
 
       <div class="mt-4 flex justify-center">
