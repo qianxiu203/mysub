@@ -1,6 +1,7 @@
 <script setup>
-import { inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client.js'
+import SelectionToolbar from '../components/SelectionToolbar.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 
 const notify = inject('notify')
@@ -12,6 +13,10 @@ const editing = ref(null)
 const form = ref({ name: '', url: '', user_agent: '' })
 const saving = ref(false)
 const refreshing = ref(0)
+const selectedIds = ref([])
+const batchDeleting = ref(false)
+
+const selectedCount = computed(() => selectedIds.value.length)
 
 function formatBytes(value) {
   const bytes = Number(value || 0)
@@ -49,6 +54,8 @@ async function load() {
   loading.value = true
   try {
     subs.value = await api.listSubs()
+    // 刷新后清理已不存在的选中项，避免误删其它条目。
+    selectedIds.value = selectedIds.value.filter((id) => subs.value.some((sub) => sub.id === id))
   } catch (error) {
     notify(error.message, 'error')
   } finally {
@@ -135,6 +142,42 @@ async function remove(sub) {
   }
 }
 
+function isSelected(id) {
+  return selectedIds.value.includes(id)
+}
+
+function toggleSelect(id, checked) {
+  const next = new Set(selectedIds.value)
+  if (checked) next.add(id)
+  else next.delete(id)
+  selectedIds.value = [...next]
+}
+
+function toggleAll(checked) {
+  selectedIds.value = checked ? subs.value.map((sub) => sub.id) : []
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+async function batchRemove() {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  if (!window.confirm(`确认删除选中的 ${ids.length} 个机场源？关联订阅组中的引用会同步移除。`)) return
+  batchDeleting.value = true
+  try {
+    const result = await api.batchDeleteSubs(ids)
+    clearSelection()
+    await load()
+    notify(`已删除 ${result.deleted} 个机场源`, 'success')
+  } catch (error) {
+    notify(error.message, 'error')
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
 onMounted(load)
 
 function onKeydown(event) {
@@ -169,61 +212,82 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-primary mt-4" @click="openCreate">添加第一个机场源</button>
     </div>
 
-    <div v-else class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-      <article
-        v-for="sub in subs"
-        :key="sub.id"
-        class="glass-panel flex flex-col rounded-[1.375rem] p-5 transition duration-200 hover:-translate-y-0.5"
-      >
-        <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0">
-            <h3 class="truncate text-sm font-semibold" :title="sub.name">{{ sub.name }}</h3>
-            <p class="mt-1 text-[11px] text-muted">{{ sub.node_count }} 个节点 · {{ lastSyncText(sub) }}</p>
-            <p class="mt-0.5 truncate text-[11px] text-muted" :title="`User-Agent: ${sub.user_agent}`">
-              User-Agent：{{ sub.user_agent }}
-            </p>
-          </div>
-          <ToggleSwitch
-            :model-value="Number(sub.enabled) === 1"
-            :label="`启用机场源 ${sub.name}`"
-            @update:model-value="toggle(sub, $event)"
-          />
-        </div>
+    <div v-else class="space-y-4">
+      <SelectionToolbar
+        :total="subs.length"
+        :selected="selectedCount"
+        :busy="batchDeleting"
+        @toggle-all="toggleAll"
+        @clear="clearSelection"
+        @batch-delete="batchRemove"
+      />
 
-        <div class="mt-4">
-          <div class="flex items-center justify-between text-[11px] text-muted">
-            <span>已用 {{ formatBytes(Number(sub.upload || 0) + Number(sub.download || 0)) }} / {{ formatBytes(sub.total) }}</span>
-            <span v-if="remainingDays(sub) !== null">剩余 {{ remainingDays(sub) }} 天</span>
-          </div>
-          <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line">
-            <div
-              class="h-full rounded-full transition-all"
-              :class="usedRatio(sub) > 90 ? 'bg-warn' : 'bg-ok'"
-              :style="{ width: `${usedRatio(sub)}%` }"
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <article
+          v-for="sub in subs"
+          :key="sub.id"
+          class="glass-panel flex flex-col rounded-[1.375rem] p-5 transition duration-200 hover:-translate-y-0.5"
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 gap-3">
+              <input
+                type="checkbox"
+                class="mt-1 shrink-0 cursor-pointer"
+                data-test="select-sub"
+                :aria-label="`选择机场源 ${sub.name}`"
+                :checked="isSelected(sub.id)"
+                @change="toggleSelect(sub.id, $event.target.checked)"
+              />
+              <div class="min-w-0">
+                <h3 class="truncate text-sm font-semibold" :title="sub.name">{{ sub.name }}</h3>
+                <p class="mt-1 text-[11px] text-muted">{{ sub.node_count }} 个节点 · {{ lastSyncText(sub) }}</p>
+                <p class="mt-0.5 truncate text-[11px] text-muted" :title="`User-Agent: ${sub.user_agent}`">
+                  User-Agent：{{ sub.user_agent }}
+                </p>
+              </div>
+            </div>
+            <ToggleSwitch
+              :model-value="Number(sub.enabled) === 1"
+              :label="`启用机场源 ${sub.name}`"
+              @update:model-value="toggle(sub, $event)"
             />
           </div>
-        </div>
 
-        <p
-          v-if="sub.last_error"
-          class="mt-3 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn"
-        >
-          {{ sub.last_error }}
-        </p>
+          <div class="mt-4">
+            <div class="flex items-center justify-between text-[11px] text-muted">
+              <span>已用 {{ formatBytes(Number(sub.upload || 0) + Number(sub.download || 0)) }} / {{ formatBytes(sub.total) }}</span>
+              <span v-if="remainingDays(sub) !== null">剩余 {{ remainingDays(sub) }} 天</span>
+            </div>
+            <div class="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-line">
+              <div
+                class="h-full rounded-full transition-all"
+                :class="usedRatio(sub) > 90 ? 'bg-warn' : 'bg-ok'"
+                :style="{ width: `${usedRatio(sub)}%` }"
+              />
+            </div>
+          </div>
 
-        <div class="mt-auto flex items-center gap-2 border-t border-line pt-4">
-          <button
-            type="button"
-            class="btn btn-primary"
-            :disabled="refreshing === sub.id"
-            @click="refresh(sub)"
+          <p
+            v-if="sub.last_error"
+            class="mt-3 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11px] leading-relaxed text-warn"
           >
-            {{ refreshing === sub.id ? '刷新中…' : '立即刷新' }}
-          </button>
-          <button type="button" class="btn btn-ghost" @click="openEdit(sub)">编辑</button>
-          <button type="button" class="btn btn-danger ml-auto" @click="remove(sub)">删除</button>
-        </div>
-      </article>
+            {{ sub.last_error }}
+          </p>
+
+          <div class="mt-auto flex items-center gap-2 border-t border-line pt-4">
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="refreshing === sub.id"
+              @click="refresh(sub)"
+            >
+              {{ refreshing === sub.id ? '刷新中…' : '立即刷新' }}
+            </button>
+            <button type="button" class="btn btn-ghost" @click="openEdit(sub)">编辑</button>
+            <button type="button" class="btn btn-danger ml-auto" @click="remove(sub)">删除</button>
+          </div>
+        </article>
+      </div>
     </div>
 
     <div

@@ -124,6 +124,46 @@ async function runUnitChecks() {
       resolveRedirectUrl({}) === ''
   )
 
+  // --- 未授权路径：302 跳转或内置伪装页，全程不抓取远程页面 ---
+  const plainEnv = {
+    ADMIN_PATH: '/admin',
+    ASSETS: { fetch: async () => new Response('<div id="app"></div>', { status: 200 }) }
+  }
+  const originalFetch = globalThis.fetch
+  let remoteFetchCount = 0
+  globalThis.fetch = async () => {
+    remoteFetchCount += 1
+    throw new Error('未授权路径不应发起远程请求')
+  }
+  const decoyResponse = await middlewareOnRequest(mockContext('/random-scan-path', plainEnv))
+  const decoyBody = await decoyResponse.text()
+  const legacyDecoyResponse = await middlewareOnRequest(
+    mockContext('/legacy-scan-path', { ...plainEnv, DECOY_HTML_URL: 'https://example.com/decoy' })
+  )
+  const legacyDecoyBody = await legacyDecoyResponse.text()
+  globalThis.fetch = originalFetch
+
+  check(
+    '未配置跳转地址时未授权路径返回内置伪装页',
+    decoyResponse.status === 200 && /Nothing here yet/.test(decoyBody),
+    `status=${decoyResponse.status}`
+  )
+  check(
+    '内置伪装页不含代理/订阅关键词',
+    !/vless|vmess|订阅|节点|机场|proxy/i.test(decoyBody),
+    decoyBody.slice(0, 40).replace(/\n/g, ' ')
+  )
+  check(
+    '未授权路径不抓取远程页面 HTML',
+    remoteFetchCount === 0,
+    `fetches=${remoteFetchCount}`
+  )
+  check(
+    '旧版 DECOY_HTML_URL 不再触发远程抓取',
+    legacyDecoyResponse.status === 200 && /Nothing here yet/.test(legacyDecoyBody),
+    `status=${legacyDecoyResponse.status}`
+  )
+
   // --- 任务 2：Telegram 播报模块 ---
   // 实体串用拼接构造，避免编辑器把 & / < / > 直接解码成原字符。
   const amp = '&' + 'amp;'
@@ -833,6 +873,121 @@ async function main() {
   check('Telegram 播报开关可以关闭', tgDisabled.status === 200 && tgDisabled.body?.data?.tg_enabled === '0', '')
 
   await call(`/api/admin/groups/${featureGroupId}`, { method: 'DELETE' })
+
+  // 31. 批量删除机场源与单节点
+  const batchStub = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' })
+    res.end(Buffer.from(fallbackNodeUri, 'utf8').toString('base64'))
+  })
+  await new Promise((resolve) => batchStub.listen(0, '127.0.0.1', resolve))
+  const batchStubPort = batchStub.address().port
+
+  const batchSubIds = []
+  for (const name of ['批量机场A', '批量机场B', '批量机场C']) {
+    const createdSub = await call('/api/admin/subs', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        url: `http://127.0.0.1:${batchStubPort}/sub`,
+        user_agent: 'clash-verge/v2.0.0'
+      })
+    })
+    const createdId = createdSub.body?.data?.subscription?.id
+    if (createdId) batchSubIds.push(createdId)
+  }
+  check('批量删除用例准备 3 个机场源', batchSubIds.length === 3, `count=${batchSubIds.length}`)
+
+  // 把机场源与单节点挂进订阅组，验证批量删除会同步清理组内引用。
+  const batchNodes = await call('/api/admin/nodes', {
+    method: 'POST',
+    body: JSON.stringify({ raw_text: nodeLines })
+  })
+  const batchNodeIds = (batchNodes.body?.data?.nodes || []).map((node) => node.id)
+  const batchGroup = await call('/api/admin/groups', {
+    method: 'POST',
+    body: JSON.stringify({
+      name: '批量删除引用组',
+      converter_mode: 'builtin',
+      cache_ttl: 60,
+      items: [
+        ...batchSubIds.map((id, index) => ({ item_type: 'sub', item_id: id, sort_order: index })),
+        ...batchNodeIds.map((id, index) => ({ item_type: 'node', item_id: id, sort_order: index }))
+      ]
+    })
+  })
+  const batchGroupId = batchGroup.body?.data?.id
+  check('批量删除引用组创建成功', batchGroup.status === 200 && !!batchGroupId, `status=${batchGroup.status}`)
+
+  const emptySubBatch = await call('/api/admin/subs/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids: [] })
+  })
+  check('机场源批量删除空列表返回 400', emptySubBatch.status === 400, `status=${emptySubBatch.status}`)
+
+  const emptyNodeBatch = await call('/api/admin/nodes/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids: [] })
+  })
+  check('单节点批量删除空列表返回 400', emptyNodeBatch.status === 400, `status=${emptyNodeBatch.status}`)
+
+  const removedSubIds = batchSubIds.slice(0, 2)
+  const batchSubResult = await call('/api/admin/subs/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids: removedSubIds })
+  })
+  check(
+    '批量删除机场源返回删除条数',
+    batchSubResult.status === 200 && batchSubResult.body?.data?.deleted === 2,
+    JSON.stringify(batchSubResult.body?.data)
+  )
+  const subsAfterBatch = await call('/api/admin/subs')
+  check(
+    '批量删除后机场源列表只剩 1 条用例数据',
+    (subsAfterBatch.body?.data || []).filter((sub) => batchSubIds.includes(sub.id)).length === 1,
+    `remaining=${(subsAfterBatch.body?.data || []).filter((sub) => batchSubIds.includes(sub.id)).length}`
+  )
+
+  const batchNodeResult = await call('/api/admin/nodes/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids: batchNodeIds })
+  })
+  check(
+    '批量删除单节点返回删除条数',
+    batchNodeResult.status === 200 && batchNodeResult.body?.data?.deleted === batchNodeIds.length,
+    JSON.stringify(batchNodeResult.body?.data)
+  )
+  const nodesAfterBatch = await call('/api/admin/nodes')
+  check(
+    '批量删除后单节点列表不再包含这些节点',
+    !batchNodeIds.some((id) => (nodesAfterBatch.body?.data || []).some((node) => node.id === id)),
+    `remaining=${(nodesAfterBatch.body?.data || []).length}`
+  )
+
+  const groupsAfterBatch = await call('/api/admin/groups')
+  const batchGroupAfter = (groupsAfterBatch.body?.data || []).find((group) => group.id === batchGroupId)
+  check(
+    '批量删除后订阅组内的引用被清理',
+    !(batchGroupAfter?.items || []).some(
+      (item) =>
+        (item.item_type === 'sub' && removedSubIds.includes(item.item_id)) ||
+        (item.item_type === 'node' && batchNodeIds.includes(item.item_id))
+    ),
+    JSON.stringify((batchGroupAfter?.items || []).map((item) => item.item_id))
+  )
+
+  const missingBatch = await call('/api/admin/subs/batch-delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids: [999999] })
+  })
+  check(
+    '批量删除不存在的 ID 返回删除 0 条',
+    missingBatch.status === 200 && missingBatch.body?.data?.deleted === 0,
+    JSON.stringify(missingBatch.body?.data)
+  )
+
+  await call(`/api/admin/groups/${batchGroupId}`, { method: 'DELETE' })
+  await call(`/api/admin/subs/${batchSubIds[2]}`, { method: 'DELETE' })
+  await new Promise((resolve) => batchStub.close(resolve))
 
   // 清理本脚本导入的单节点，避免污染后续浏览器验收的空态前置条件。
   for (const nodeId of nodeIds) {

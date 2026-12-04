@@ -86,8 +86,16 @@ async function run(browser) {
     if (msg.type() === 'error') consoleErrors.push(msg.text())
   })
   page.on('pageerror', (err) => pageErrors.push(err.message))
-  // 删除、重置 Token 等操作使用原生确认框，统一接受以走完真实流程。
-  page.on('dialog', (dialog) => dialog.accept())
+  // 删除、重置 Token 等操作使用原生确认框，统一接受以走完真实流程；
+  // 未保存设置的离开确认需要单独验证拒绝分支，用 dialogMode 切换。
+  let dialogMode = 'accept'
+  page.on('dialog', async (dialog) => {
+    if (dialogMode === 'dismiss') {
+      await dialog.dismiss()
+      return
+    }
+    await dialog.accept()
+  })
 
   // --- 伪装页 ---
   await page.goto(BASE, { waitUntil: 'networkidle' })
@@ -162,6 +170,36 @@ async function run(browser) {
   await page.waitForTimeout(1200)
   const afterToggle = await page.locator('main [role="switch"]').first().getAttribute('aria-checked')
   check('节点启停开关状态可切换', beforeToggle !== afterToggle, `${beforeToggle} -> ${afterToggle}`)
+
+  // --- 单节点批量删除 ---
+  await page.locator('[data-test="select-node"]').first().check()
+  await page.locator('[data-test="select-node"]').nth(1).check()
+  await page.waitForTimeout(400)
+  const nodeSelectionCount = await page.locator('[data-test="selection-count"]').innerText()
+  check('单节点多选后显示已选数量', /已选 2 \//.test(nodeSelectionCount), nodeSelectionCount)
+  await page.locator('[data-test="select-all"]').check()
+  await page.waitForTimeout(400)
+  const nodeAllSelected = await page.locator('[data-test="selection-count"]').innerText()
+  check('单节点全选后显示全部数量', /已选 4 \//.test(nodeAllSelected), nodeAllSelected)
+  await page.locator('[data-test="clear-selection"]').click()
+  await page.waitForTimeout(300)
+  await page.locator('[data-test="select-node"]').first().check()
+  await page.locator('[data-test="select-node"]').nth(1).check()
+  await page.waitForTimeout(300)
+  await page.locator('[data-test="batch-delete"]').click()
+  await page.waitForTimeout(1800)
+  const nodesAfterBatch = await page.locator('main').innerText()
+  check(
+    '单节点批量删除后只保留未选中的节点',
+    !nodesAfterBatch.includes('重命名节点') && nodesAfterBatch.includes('SS节点'),
+    nodesAfterBatch.replace(/\n/g, ' ').slice(0, 80)
+  )
+  const nodePoolAfterBatch = await page.request
+    .get(`${BASE}/api/admin/nodes`)
+    .then((response) => response.json())
+    .then((payload) => payload.data || [])
+  check('单节点批量删除后接口返回的节点数同步减少', nodePoolAfterBatch.length === 2, `count=${nodePoolAfterBatch.length}`)
+  await shot(page, '05b-nodes-batch-delete')
 
   // --- 机场源页 ---
   await page.click('header nav button:has-text("机场源")')
@@ -250,6 +288,69 @@ async function run(browser) {
   await modalButton(page, '取消').click()
   await page.waitForTimeout(500)
 
+  // --- 订阅组卡片操作菜单可直接关闭 ---
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
+  await page.waitForTimeout(400)
+  check(
+    '操作菜单展开后提供关闭入口',
+    (await page.locator('[data-test="close-group-menu"]').count()) > 0
+  )
+  await page.locator('[data-test="close-group-menu"]').click()
+  await page.waitForTimeout(400)
+  check('点击关闭菜单后菜单收起', (await page.locator('[data-test="close-group-menu"]').count()) === 0)
+
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
+  await page.waitForTimeout(400)
+  await page.locator('main h1').click()
+  await page.waitForTimeout(400)
+  check('点击菜单外部后菜单收起', (await page.locator('[data-test="close-group-menu"]').count()) === 0)
+
+  await page.locator('[data-test="group-menu-trigger"]').first().click()
+  await page.waitForTimeout(400)
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(400)
+  check('按 Esc 后菜单收起', (await page.locator('[data-test="close-group-menu"]').count()) === 0)
+
+  // --- 机场源批量删除 ---
+  await page.click('header nav button:has-text("机场源")')
+  await page.waitForTimeout(800)
+  await page.click('main button:has-text("添加机场源")')
+  await page.waitForTimeout(600)
+  const batchSubInputs = page.locator('.fixed.inset-0 input.field:not([type])')
+  await batchSubInputs.nth(0).fill('批量删除机场')
+  await batchSubInputs.nth(1).fill('http://127.0.0.1:9/sub')
+  await modalButton(page, '保存').click()
+  await page.waitForTimeout(4000)
+  const subsBeforeBatch = await page.locator('main').innerText()
+  check(
+    '批量删除用例准备两个机场源',
+    subsBeforeBatch.includes('测试机场') && subsBeforeBatch.includes('批量删除机场'),
+    subsBeforeBatch.replace(/\n/g, ' ').slice(0, 80)
+  )
+  await page.locator('[data-test="select-sub"]').first().check()
+  await page.locator('[data-test="select-sub"]').nth(1).check()
+  await page.waitForTimeout(400)
+  const subSelectionCount = await page.locator('[data-test="selection-count"]').innerText()
+  check('机场源多选后显示已选数量', /已选 2 \//.test(subSelectionCount), subSelectionCount)
+  await page.locator('[data-test="batch-delete"]').click()
+  await page.waitForTimeout(2000)
+  const subsAfterBatch = await page.locator('main').innerText()
+  check(
+    '机场源批量删除后列表不再显示已删机场',
+    !subsAfterBatch.includes('测试机场') && !subsAfterBatch.includes('批量删除机场'),
+    subsAfterBatch.replace(/\n/g, ' ').slice(0, 80)
+  )
+  await shot(page, '10d-subs-batch-delete')
+
+  await page.click('header nav button:has-text("订阅组")')
+  await page.waitForTimeout(900)
+  const groupStatsAfterBatch = await page.locator('main').innerText()
+  check(
+    '机场源批量删除后订阅组统计同步更新',
+    /含 0 个机场/.test(groupStatsAfterBatch),
+    groupStatsAfterBatch.replace(/\n/g, ' ').slice(0, 80)
+  )
+
   // --- 格式切换 ---
   const formatSelect = page.locator('main [data-test="format-select"]').first()
   const formatOptions = await formatSelect.locator('option').allTextContents()
@@ -335,6 +436,30 @@ async function run(browser) {
   const healthMessage = await page.locator('main article p.text-warn').first().innerText().catch(() => '')
   check('测活对不可达后端给出反馈', healthMessage.trim().length > 0, healthMessage.trim().slice(0, 60))
   await shot(page, '14-settings-health')
+
+  // --- 未保存修改检测 ---
+  check('设置改动后出现未保存标记', (await page.locator('[data-test="dirty-badge"]').count()) > 0)
+  check('设置改动后底部弹出保存条', (await page.locator('[data-test="save-prompt"]').count()) > 0)
+  const savePromptText = await page.locator('[data-test="save-prompt"]').innerText()
+  check('保存条提示包含未保存说明', /尚未保存/.test(savePromptText), savePromptText.replace(/\n/g, ' ').slice(0, 40))
+
+  // 未保存时切换页面应弹出确认框；取消后仍停留在设置页。
+  dialogMode = 'dismiss'
+  await page.click('header nav button:has-text("订阅组")')
+  await page.waitForTimeout(900)
+  check(
+    '未保存时切换页面被拦截',
+    (await page.locator('h1', { hasText: '设置' }).count()) > 0,
+    (await page.locator('main h1').innerText()).trim()
+  )
+  dialogMode = 'accept'
+
+  // 通过底部保存条提交，保存后提示消失。
+  await page.locator('[data-test="save-prompt-button"]').click()
+  await page.waitForTimeout(1800)
+  check('保存成功后未保存标记消失', (await page.locator('[data-test="dirty-badge"]').count()) === 0)
+  check('保存成功后底部保存条消失', (await page.locator('[data-test="save-prompt"]').count()) === 0)
+  await shot(page, '14b-settings-saved')
 
   // 展开 Clash 模板段并保存
   await openSection(page, 'Clash')

@@ -23,6 +23,23 @@ const views = {
   settings: SettingsView
 }
 
+// 视图可注册「离开前检查」函数：返回 false 表示拦截本次切换。
+const unsavedGuard = ref(null)
+
+provide('registerUnsavedGuard', (guard) => {
+  unsavedGuard.value = guard
+  return () => {
+    if (unsavedGuard.value === guard) unsavedGuard.value = null
+  }
+})
+
+function requestView(next) {
+  if (next === view.value) return
+  const guard = unsavedGuard.value
+  if (guard && !guard()) return
+  view.value = next
+}
+
 function applyTheme() {
   document.documentElement.classList.toggle('dark', dark.value)
   localStorage.setItem('cfsub-theme', dark.value ? 'dark' : 'light')
@@ -95,7 +112,7 @@ onMounted(() => {
       <NavBar
         :view="view"
         :dark="dark"
-        @change-view="view = $event"
+        @change-view="requestView"
         @toggle-theme="toggleTheme"
         @logout="handleLogout"
       />

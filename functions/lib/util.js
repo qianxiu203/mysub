@@ -108,6 +108,30 @@ export function toInt(value, fallback = 0) {
   return Number.isFinite(num) ? num : fallback
 }
 
+// 批量操作的 ID 列表解析：只保留正整数并去重，单次上限受 D1 绑定参数个数限制。
+export function parseIdList(value, limit = 100) {
+  const source = Array.isArray(value) ? value : []
+  const ids = []
+  const seen = new Set()
+  for (const item of source) {
+    const id = Number(item)
+    if (!Number.isInteger(id) || id <= 0) continue
+    if (seen.has(id)) continue
+    seen.add(id)
+    ids.push(id)
+    if (ids.length >= limit) break
+  }
+  return ids
+}
+
+// 回查给定 ID 中真实存在的部分，用于区分「已删除」与「本来就不存在」。
+export async function filterExistingIds(env, table, ids) {
+  if (!ids.length) return new Set()
+  const placeholders = ids.map(() => '?').join(',')
+  const rows = await allRows(env, `SELECT id FROM ${table} WHERE id IN (${placeholders})`, ...ids)
+  return new Set(rows.map((row) => Number(row.id)))
+}
+
 // 第三方转换后端地址标准化：兼容用户输入带或不带尾部 /sub 与 ? 的情况。
 // 标准化后得到的是后端根地址，请求时统一拼接 /sub?xxx。
 export function normalizeExternalBackend(value) {

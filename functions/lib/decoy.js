@@ -1,4 +1,5 @@
-// 伪装页：根路径与任意未授权路径返回无害静态页，或转发到自定义远程页面。
+// 内置伪装页：未授权路径在未配置跳转地址时返回无害静态页。
+// 平台不再抓取远程页面 HTML，所有未授权路径只走「302 跳转」或「内置静态页」两条分支。
 
 const DECOY_HTML = `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -43,21 +44,7 @@ const SAFE_HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow'
 }
 
-export async function decoyResponse(request, env) {
-  const remote = env && env.DECOY_HTML_URL
-  if (remote) {
-    try {
-      const upstream = await fetch(remote, {
-        headers: { 'User-Agent': 'Mozilla/5.0 (compatible; NotesBot/1.0)' },
-        redirect: 'follow'
-      })
-      if (upstream.ok) {
-        const body = await upstream.text()
-        return new Response(body, { status: 200, headers: { ...SAFE_HEADERS } })
-      }
-    } catch {
-      // 远程页面不可用时回落到内置静态页。
-    }
-  }
+// 内置伪装页始终由本文件本地生成，不发起任何远程请求。
+export function decoyResponse() {
   return new Response(DECOY_HTML, { status: 200, headers: { ...SAFE_HEADERS } })
 }

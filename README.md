@@ -4,7 +4,7 @@
 
 把多个机场订阅与手工单节点聚合到一个订阅组，生成一条可分发链接，按客户端 User-Agent 自动输出对应格式：Clash / Sing-Box / Base64 / Surge / Loon。
 
-后台入口默认 `/admin`，其余路径返回伪装页面，管理界面不暴露在搜索引擎索引中。
+后台入口默认 `/admin`，其余路径按配置 302 跳转到指定地址（未配置时返回内置伪装页），管理界面不暴露在搜索引擎索引中。
 
 ## 核心能力
 
@@ -18,6 +18,10 @@
 - **模板可定制**：内置 Clash / Sing-Box 规则模板，支持在设置页覆盖，支持 `{{PROXIES}}`、`{{PROXY_NAMES}}`、`{{RULES}}`、`{{OUTBOUNDS}}` 等占位符。
 - **第三方转换桥接**：可把订阅链接交给外部 Subconverter 后端生成，附带连通性测活。
 - **访问保护**：密码登录 + HttpOnly 会话 Cookie；签名密钥可由密码派生。
+- **未授权路径跳转**：未匹配路径按配置 302 跳转到指定地址，未配置跳转地址时返回内置伪装页；平台不抓取远程页面 HTML。
+- **批量清理**：机场源与单节点支持勾选、全选与一键批量删除，删除时同步清理订阅组内的引用。
+- **防丢设置**：设置页检测未保存的修改，弹出保存条并高亮保存按钮，切换页面或刷新前会二次确认。
+- **卡片操作菜单**：订阅组卡片的操作菜单支持点击外部、按 Esc 或「关闭菜单」直接收起。
 
 ## 技术栈
 
@@ -82,7 +86,7 @@ npm run pages:dev
 | `ADMIN_PASSWORD` | 是 | — | 后台登录密码 |
 | `ADMIN_PATH` | 否 | `/admin` | 后台入口路径，生产建议改为随机串 |
 | `AUTH_SECRET` | 否 | 由密码派生 | Cookie HMAC 签名密钥 |
-| `DECOY_HTML_URL` | 否 | 内置静态页 | 伪装页远程地址 |
+| `REDIRECT_URL` | 否 | 内置伪装页 | 未授权路径的 302 跳转目标，必须是 http/https 绝对地址 |
 
 ## 部署到 Cloudflare Pages
 
@@ -119,11 +123,13 @@ npm run pages:dev
 | `POST /api/admin/subs` | 新增订阅源（自动拉取一次） |
 | `PUT /api/admin/subs/:id` | 更新订阅源 |
 | `DELETE /api/admin/subs/:id` | 删除订阅源 |
+| `POST /api/admin/subs/batch-delete` | 批量删除订阅源（`{"ids":[1,2]}`，单批最多 100 条） |
 | `POST /api/admin/subs/:id/fetch` | 立即重新拉取订阅源 |
 | `GET /api/admin/nodes` | 节点列表 |
 | `POST /api/admin/nodes` | 批量导入节点 |
 | `PUT /api/admin/nodes/:id` | 更新节点 |
 | `DELETE /api/admin/nodes/:id` | 删除节点 |
+| `POST /api/admin/nodes/batch-delete` | 批量删除单节点（`{"ids":[1,2]}`，单批最多 100 条） |
 | `GET /api/admin/groups` | 订阅组列表（含统计） |
 | `POST /api/admin/groups` | 新建订阅组 |
 | `PUT /api/admin/groups/:id` | 更新订阅组 |
@@ -140,13 +146,13 @@ npm run pages:dev
 
 ```bash
 # 先启动 npm run pages:dev
-npm run verify:api      # 45 项接口断言
-npm run verify:browser  # 50 项浏览器端到端断言（首次需 npx playwright install chromium）
+npm run verify:api      # 124 项接口断言
+npm run verify:browser  # 89 项浏览器端到端断言（首次需 npx playwright install chromium）
 ```
 
 可用环境变量：`CF_SUB_BASE`（默认 `http://127.0.0.1:8788`）、`CF_SUB_PASSWORD`（默认 `local-dev-password`）。
 
-浏览器脚本覆盖桌面 1440×900 与移动端 390×844 两个视口，包含登录、空状态、导入、编辑、模板保存、二维码、主题切换、Token 重置等完整交互。
+浏览器脚本覆盖桌面 1440×900 与移动端 390×844 两个视口，包含登录、空状态、导入、编辑、批量删除、模板保存、未保存提醒、二维码、主题切换、Token 重置等完整交互。
 
 ## 安全说明
 

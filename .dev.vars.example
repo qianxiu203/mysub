@@ -8,12 +8,9 @@ ADMIN_PATH=/admin
 # Cookie HMAC 签名密钥（可选，留空自动取 SHA-256(ADMIN_PASSWORD + ":cf-sub-hub")）
 AUTH_SECRET=
 
-# 伪装页远程地址（可选，留空返回内置静态页）
-DECOY_HTML_URL=
-
 # 未授权/未匹配路径的 302 跳转目标（可选，必须是 http:// 或 https:// 绝对地址）。
 # 配置后 /admin、/api/*、/sub/*、/assets/* 以外的路径直接 302 临时重定向，不查询 D1；
-# 留空则回落到 DECOY_HTML_URL 或内置伪装页。
+# 留空则返回内置伪装页。平台不会抓取远程页面 HTML。
 REDIRECT_URL=
 
 # Telegram 机器人播报（可选）。后台「设置 → Telegram 订阅播报」中的 Token / Chat ID

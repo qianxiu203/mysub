@@ -1,7 +1,8 @@
 <script setup>
-import { inject, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api/client.js'
 import NodeImportModal from '../components/NodeImportModal.vue'
+import SelectionToolbar from '../components/SelectionToolbar.vue'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 
 const notify = inject('notify')
@@ -12,6 +13,10 @@ const importOpen = ref(false)
 const editing = ref(null)
 const form = ref({ name: '', raw_uri: '' })
 const saving = ref(false)
+const selectedIds = ref([])
+const batchDeleting = ref(false)
+
+const selectedCount = computed(() => selectedIds.value.length)
 
 const protocolStyles = {
   vless: 'bg-brand-soft text-brand',
@@ -32,6 +37,8 @@ async function load() {
   loading.value = true
   try {
     nodes.value = await api.listNodes()
+    // 刷新后清理已不存在的选中项，避免误删其它条目。
+    selectedIds.value = selectedIds.value.filter((id) => nodes.value.some((node) => node.id === id))
   } catch (error) {
     notify(error.message, 'error')
   } finally {
@@ -89,6 +96,42 @@ async function remove(node) {
   }
 }
 
+function isSelected(id) {
+  return selectedIds.value.includes(id)
+}
+
+function toggleSelect(id, checked) {
+  const next = new Set(selectedIds.value)
+  if (checked) next.add(id)
+  else next.delete(id)
+  selectedIds.value = [...next]
+}
+
+function toggleAll(checked) {
+  selectedIds.value = checked ? nodes.value.map((node) => node.id) : []
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+async function batchRemove() {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  if (!window.confirm(`确认删除选中的 ${ids.length} 个单节点？订阅组中的引用会同步移除。`)) return
+  batchDeleting.value = true
+  try {
+    const result = await api.batchDeleteNodes(ids)
+    clearSelection()
+    await load()
+    notify(`已删除 ${result.deleted} 个单节点`, 'success')
+  } catch (error) {
+    notify(error.message, 'error')
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
 onMounted(load)
 
 function onKeydown(event) {
@@ -123,30 +166,49 @@ onBeforeUnmount(() => {
       <button type="button" class="btn btn-primary mt-4" @click="importOpen = true">批量粘贴导入</button>
     </div>
 
-    <ul v-else class="space-y-2">
-      <li
-        v-for="node in nodes"
-        :key="node.id"
-        class="glass-panel flex flex-wrap items-center gap-3 rounded-[1.375rem] px-4 py-3 transition duration-200 hover:-translate-y-0.5"
-      >
-        <span
-          class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium uppercase"
-          :class="protocolClass(node.protocol)"
+    <div v-else class="space-y-3">
+      <SelectionToolbar
+        :total="nodes.length"
+        :selected="selectedCount"
+        :busy="batchDeleting"
+        @toggle-all="toggleAll"
+        @clear="clearSelection"
+        @batch-delete="batchRemove"
+      />
+
+      <ul class="space-y-2">
+        <li
+          v-for="node in nodes"
+          :key="node.id"
+          class="glass-panel flex flex-wrap items-center gap-3 rounded-[1.375rem] px-4 py-3 transition duration-200 hover:-translate-y-0.5"
         >
-          {{ node.protocol || 'unknown' }}
-        </span>
-        <span class="min-w-0 flex-1 truncate text-sm" :title="node.name">{{ node.name }}</span>
-        <div class="flex shrink-0 items-center gap-2">
-          <ToggleSwitch
-            :model-value="Number(node.enabled) === 1"
-            :label="`启用单节点 ${node.name}`"
-            @update:model-value="toggle(node, $event)"
+          <input
+            type="checkbox"
+            class="shrink-0 cursor-pointer"
+            data-test="select-node"
+            :aria-label="`选择单节点 ${node.name}`"
+            :checked="isSelected(node.id)"
+            @change="toggleSelect(node.id, $event.target.checked)"
           />
-          <button type="button" class="btn btn-ghost" @click="openEdit(node)">编辑</button>
-          <button type="button" class="btn btn-danger" @click="remove(node)">删除</button>
-        </div>
-      </li>
-    </ul>
+          <span
+            class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-medium uppercase"
+            :class="protocolClass(node.protocol)"
+          >
+            {{ node.protocol || 'unknown' }}
+          </span>
+          <span class="min-w-0 flex-1 truncate text-sm" :title="node.name">{{ node.name }}</span>
+          <div class="flex shrink-0 items-center gap-2">
+            <ToggleSwitch
+              :model-value="Number(node.enabled) === 1"
+              :label="`启用单节点 ${node.name}`"
+              @update:model-value="toggle(node, $event)"
+            />
+            <button type="button" class="btn btn-ghost" @click="openEdit(node)">编辑</button>
+            <button type="button" class="btn btn-danger" @click="remove(node)">删除</button>
+          </div>
+        </li>
+      </ul>
+    </div>
 
     <NodeImportModal
       v-if="importOpen"

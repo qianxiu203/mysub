@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 
 const props = defineProps({
@@ -10,6 +10,31 @@ const emit = defineEmits(['toggle', 'edit', 'reset-token', 'delete', 'qr', 'copi
 
 const target = ref('auto')
 const menuOpen = ref(false)
+const menuRoot = ref(null)
+
+function closeMenu() {
+  menuOpen.value = false
+}
+
+// 点击菜单外部或按 Esc 都能直接收起菜单，不必再点「编辑订阅组」绕一圈。
+function onDocumentClick(event) {
+  if (!menuOpen.value) return
+  if (menuRoot.value && !menuRoot.value.contains(event.target)) closeMenu()
+}
+
+function onKeydown(event) {
+  if (event.key === 'Escape' && menuOpen.value) closeMenu()
+}
+
+onMounted(() => {
+  document.addEventListener('click', onDocumentClick)
+  document.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocumentClick)
+  document.removeEventListener('keydown', onKeydown)
+})
 
 const formats = [
   { value: 'auto', label: '自动' },
@@ -86,16 +111,26 @@ function importClash() {
       </div>
     </div>
 
-    <div class="mt-4 flex items-center justify-end gap-1">
-      <button type="button" class="btn btn-ghost px-2 py-1 text-xs" @click="menuOpen = !menuOpen">
+    <div ref="menuRoot" class="mt-4 flex items-center justify-end gap-1">
+      <button
+        type="button"
+        class="btn btn-ghost px-2 py-1 text-xs"
+        data-test="group-menu-trigger"
+        :aria-expanded="menuOpen"
+        aria-haspopup="menu"
+        title="更多操作"
+        @click="menuOpen = !menuOpen"
+      >
         ⋯
       </button>
       <div
         v-if="menuOpen"
+        role="menu"
         class="glass-panel-strong absolute right-5 top-14 z-20 w-36 overflow-hidden rounded-xl py-1 text-xs"
       >
         <button
           type="button"
+          role="menuitem"
           class="block w-full px-3 py-2 text-left text-muted transition hover:bg-surface-soft hover:text-ink"
           @click="menuOpen = false; emit('edit', group)"
         >
@@ -103,6 +138,7 @@ function importClash() {
         </button>
         <button
           type="button"
+          role="menuitem"
           class="block w-full px-3 py-2 text-left text-muted transition hover:bg-surface-soft hover:text-ink"
           @click="menuOpen = false; emit('reset-token', group)"
         >
@@ -110,10 +146,20 @@ function importClash() {
         </button>
         <button
           type="button"
+          role="menuitem"
           class="block w-full px-3 py-2 text-left text-warn transition hover:bg-warn-soft"
           @click="menuOpen = false; emit('delete', group)"
         >
           删除订阅组
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          class="block w-full border-t border-line px-3 py-2 text-left text-muted transition hover:bg-surface-soft hover:text-ink"
+          data-test="close-group-menu"
+          @click="closeMenu"
+        >
+          关闭菜单
         </button>
       </div>
     </div>

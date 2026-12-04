@@ -1,10 +1,11 @@
 <script setup>
-import { inject, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api/client.js'
 import ToggleSwitch from '../components/ToggleSwitch.vue'
 import { EXTERNAL_BACKEND_PRESETS, TEMPLATE_PRESETS, findTemplatePreset } from '../constants/presets.js'
 
 const notify = inject('notify')
+const registerUnsavedGuard = inject('registerUnsavedGuard', null)
 
 const loading = ref(false)
 const saving = ref(false)
@@ -25,6 +26,23 @@ const settings = ref({
   tg_notify_invalid: true
 })
 const defaults = ref({ clash_template: '', singbox_template: '' })
+
+// 已保存快照：与当前表单逐项对比即可判断是否存在未保存的修改。
+const savedSnapshot = ref('')
+
+function snapshotOf(value) {
+  return JSON.stringify({
+    clash_template: value.clash_template,
+    singbox_template: value.singbox_template,
+    default_external_backend: value.default_external_backend,
+    tg_enabled: value.tg_enabled,
+    tg_bot_token: value.tg_bot_token,
+    tg_chat_id: value.tg_chat_id,
+    tg_notify_invalid: value.tg_notify_invalid
+  })
+}
+
+const dirty = computed(() => Boolean(savedSnapshot.value) && snapshotOf(settings.value) !== savedSnapshot.value)
 
 const backendPreset = ref('')
 const templatePresets = ref({ clash: '', singbox: '' })
@@ -50,6 +68,7 @@ async function load() {
       tg_notify_invalid: toBool(data.tg_notify_invalid, true)
     }
     defaults.value = data.defaults || { clash_template: '', singbox_template: '' }
+    savedSnapshot.value = snapshotOf(settings.value)
     syncBackendPreset()
   } catch (error) {
     notify(error.message, 'error')
@@ -70,6 +89,13 @@ async function save() {
   } finally {
     saving.value = false
   }
+}
+
+// 放弃修改：重新读取服务端配置，丢弃当前未保存的改动。
+async function discard() {
+  if (!window.confirm('放弃当前未保存的修改？')) return
+  await load()
+  notify('已放弃未保存的修改', 'info')
 }
 
 async function checkBackend() {
@@ -133,7 +159,34 @@ const placeholders = {
   singbox: ['{{OUTBOUNDS}}', '{{RULES}}', '{{RULE_SET}}', '{{FINAL}}']
 }
 
-onMounted(load)
+// 任一配置项发生变化就提示需要保存，保存成功后提示自动消失。
+watch(dirty, (isDirty) => {
+  if (isDirty) notify('设置已修改，请点击「保存设置」提交', 'info')
+})
+
+// 切换到其它页面或刷新窗口时拦截未保存的修改。
+function onBeforeUnload(event) {
+  if (!dirty.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+const unregisterGuard =
+  registerUnsavedGuard &&
+  registerUnsavedGuard(() => {
+    if (!dirty.value) return true
+    return window.confirm('设置尚未保存，离开将丢失当前修改。确定离开吗？')
+  })
+
+onMounted(() => {
+  window.addEventListener('beforeunload', onBeforeUnload)
+  load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeunload', onBeforeUnload)
+  if (unregisterGuard) unregisterGuard()
+})
 </script>
 
 <template>
@@ -143,9 +196,25 @@ onMounted(load)
         <h1 class="text-xl font-semibold">设置</h1>
         <p class="mt-1 text-xs text-muted">模板留空时使用内置默认配置。</p>
       </div>
-      <button type="button" class="btn btn-primary" :disabled="saving || loading" @click="save">
-        {{ saving ? '保存中…' : '保存设置' }}
-      </button>
+      <div class="flex items-center gap-2">
+        <span
+          v-if="dirty"
+          class="rounded-full bg-warn-soft px-2.5 py-1 text-[11px] font-medium text-warn"
+          data-test="dirty-badge"
+        >
+          有未保存的修改
+        </span>
+        <button
+          type="button"
+          class="btn btn-primary"
+          :class="dirty ? 'btn-pulse' : ''"
+          :disabled="saving || loading"
+          data-test="save-settings"
+          @click="save"
+        >
+          {{ saving ? '保存中…' : '保存设置' }}
+        </button>
+      </div>
     </header>
 
     <div v-if="loading" class="glass-panel rounded-[1.375rem] px-5 py-10 text-center text-sm text-muted">
@@ -319,6 +388,28 @@ onMounted(load)
           </template>
         </div>
       </article>
+    </div>
+
+    <!-- 有未保存修改时固定在底部弹出保存条，避免忘记点击保存 -->
+    <div v-if="dirty" class="fixed inset-x-0 bottom-4 z-40 flex justify-center px-4">
+      <div
+        class="glass-panel-strong flex flex-wrap items-center gap-3 rounded-full px-4 py-2.5"
+        data-test="save-prompt"
+      >
+        <span class="text-xs font-medium text-warn">设置已修改，尚未保存</span>
+        <button type="button" class="btn btn-ghost text-xs" data-test="discard-changes" @click="discard">
+          放弃修改
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary text-xs"
+          data-test="save-prompt-button"
+          :disabled="saving"
+          @click="save"
+        >
+          {{ saving ? '保存中…' : '立即保存' }}
+        </button>
+      </div>
     </div>
   </section>
 </template>

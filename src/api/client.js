@@ -49,6 +49,24 @@ async function request(path, options = {}) {
   return payload.data
 }
 
+// D1 单条查询的绑定参数上限为 100，批量删除按 100 条一组分批提交。
+const BATCH_LIMIT = 100
+
+async function batchDelete(path, ids) {
+  const list = (ids || []).map(Number).filter((id) => Number.isInteger(id) && id > 0)
+  if (!list.length) return { deleted: 0 }
+  let deleted = 0
+  for (let index = 0; index < list.length; index += BATCH_LIMIT) {
+    const chunk = list.slice(index, index + BATCH_LIMIT)
+    const result = await request(`${path}/batch-delete`, {
+      method: 'POST',
+      body: JSON.stringify({ ids: chunk })
+    })
+    deleted += Number((result && result.deleted) || 0)
+  }
+  return { deleted }
+}
+
 export const api = {
   status: () => request('/api/auth/status'),
   login: (password) => request('/api/auth/login', { method: 'POST', body: JSON.stringify({ password }) }),
@@ -66,6 +84,7 @@ export const api = {
   updateSub: (id, body) =>
     request(`/api/admin/subs/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteSub: (id) => request(`/api/admin/subs/${id}`, { method: 'DELETE' }),
+  batchDeleteSubs: (ids) => batchDelete('/api/admin/subs', ids),
   fetchSub: (id) => request(`/api/admin/subs/${id}/fetch`, { method: 'POST' }),
 
   listNodes: () => request('/api/admin/nodes'),
@@ -74,6 +93,7 @@ export const api = {
   updateNode: (id, body) =>
     request(`/api/admin/nodes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
   deleteNode: (id) => request(`/api/admin/nodes/${id}`, { method: 'DELETE' }),
+  batchDeleteNodes: (ids) => batchDelete('/api/admin/nodes', ids),
 
   getSettings: () => request('/api/admin/settings'),
   saveSettings: (body) =>

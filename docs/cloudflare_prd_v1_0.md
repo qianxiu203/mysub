@@ -9,7 +9,7 @@
 1. **节点原样透传（零加工）：** 不对导入节点进行关键词过滤、强行加前缀或内容改写，导入什么节点就输出什么节点。仅在输出结构化配置（Clash / Sing-Box / Surge / Loon）且检测到两个节点名称**完全重名**时，静默为后续重名项追加序号（如 ` #2`、` #3`）防止客户端内核报错崩溃；Base64 输出保持 100% 一字不改。
 2. **隐私优先，兼顾灵活：** 默认使用内置自研转换引擎，节点全程在个人 Cloudflare 边缘节点内流转，不经过任何第三方服务器；同时允许按订阅组按需切换为第三方/自建 Subconverter 转换后端。
 3. **边缘高可用（防 HTTP 1101）：** 多机场并发拉取具备单源独立超时控制与边缘缓存降级机制，任一机场超时、失效或被风控，绝不拖垮整个订阅组的正常下发。
-4. **隐蔽抗扫描：** 根路径 `/` 及任意未授权路径统一返回无害伪装页；管理后台挂载在可自定义的隐藏路径下，通过环境变量密码 + 签名 Cookie 鉴权。
+4. **隐蔽抗扫描：** 根路径 `/` 及任意未授权路径统一 302 跳转到指定地址（未配置跳转地址时返回内置无害伪装页），平台不抓取远程页面 HTML；管理后台挂载在可自定义的隐藏路径下，通过环境变量密码 + 签名 Cookie 鉴权。
 
 ---
 
@@ -57,7 +57,7 @@ cf-sub-hub/
 │   │   └── [token].js                # GET 对外统一订阅入口（核心聚合与转换流水线）
 │   └── lib/                          # 后端核心业务模块
 │       ├── auth.js                   # 常量时间密码比对、HMAC-SHA256 Cookie 签发/校验
-│       ├── decoy.js                  # 静态伪装页响应与远程伪装转发
+│       ├── decoy.js                  # 内置静态伪装页响应（不抓取远程页面）
 │       ├── fetcher.js                # 并发拉取、AbortController 超时控制、Cache API 读写
 │       ├── parser.js                 # 异构协议解析器（URI / Base64 / Clash YAML / Sing-Box JSON）
 │       ├── templates.js              # 内置 Clash 与 Sing-Box 1.12+ 轻量默认分流模板
@@ -96,12 +96,12 @@ cf-sub-hub/
 | `ADMIN_PASSWORD` | 是 | 无 | 后台管理员登录密码 |
 | `ADMIN_PATH` | 否 | `/admin` | 自定义后台隐藏入口路径（生产环境建议设为随机串，如 `/hub-9x3k`） |
 | `AUTH_SECRET` | 否 | 自动派生 | Cookie HMAC 签名密钥；未填写时自动取 `SHA-256(ADMIN_PASSWORD + ":cf-sub-hub")` |
-| `DECOY_HTML_URL` | 否 | 内置页面 | 根路径与非法路径访问时的伪装目标 URL；留空则返回内置无害静态页或 404 |
+| `REDIRECT_URL` | 否 | 内置伪装页 | 根路径与非法路径访问时的 302 跳转目标（必须是 http/https 绝对地址）；留空则返回内置无害静态页 |
 
 ### 3.2 路由隐蔽与防爆破规则
 1. **静态资源与接口放行：** `functions/_middleware.js` 直接放行 `/assets/*`、`/favicon.ico`、`/api/*`、`/sub/*`。
 2. **后台路径动态映射：** 当访问路径匹配 `ADMIN_PATH`（或其子路径）时，后端通过 `env.ASSETS.fetch(new URL('/index.html', request.url))` 返回前端 SPA 页面。前端视图切换采用纯组件状态管理，不绑定固定 URL 前缀，确保随时修改 `ADMIN_PATH` 无需重新打包前端。
-3. **未授权路径伪装：** 访问根路径 `/` 或任意未匹配路径时，直接返回伪装页；HTML 源码与 HTTP 响应头中不得暴露任何代理、订阅、节点相关词汇。
+3. **未授权路径伪装：** 访问根路径 `/` 或任意未匹配路径时，若配置了 `REDIRECT_URL` 则直接 302 临时重定向到该地址，未配置时返回内置伪装页；平台不抓取远程页面 HTML，伪装页源码与 HTTP 响应头中不得暴露任何代理、订阅、节点相关词汇。
 4. **登录校验与会话安全：**
    * 服务端使用常量时间比对验证 `ADMIN_PASSWORD`；密码错误时强制延迟 **800ms** 再返回 `401` 防止暴力穷举。
    * 验证通过后下发签名 Cookie（结构：`base64url(payload).base64url(signature)`，有效期 7 天）。
@@ -385,4 +385,4 @@ npx wrangler d1 execute sub-db --remote --file=./migrations/0001_init.sql
 1. 将代码推送至个人私有 GitHub 仓库（确认 `.dev.vars` 已被 `.gitignore` 忽略）。
 2. 在 Cloudflare 控制台 **Workers & Pages → Create → Pages → Connect to Git** 绑定仓库，构建命令填 `npm run build`，输出目录填 `dist`。
 3. 部署后进入 **Settings → Functions → D1 database bindings**，添加变量名 `DB` 并绑定至 `sub-db`。
-4. 进入 **Settings → Environment variables** 配置 `ADMIN_PASSWORD`、`ADMIN_PATH`（强烈建议改为自定义私有路径）及可选 `DECOY_HTML_URL`，触发一次 **Retry deployment** 并绑定个人域名即可使用。
+4. 进入 **Settings → Environment variables** 配置 `ADMIN_PASSWORD`、`ADMIN_PATH`（强烈建议改为自定义私有路径）及可选 `REDIRECT_URL`，触发一次 **Retry deployment** 并绑定个人域名即可使用。
